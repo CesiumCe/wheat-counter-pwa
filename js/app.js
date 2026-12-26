@@ -33,6 +33,7 @@
     redoStack: [],
     params: {
       engine: (function () { try { return localStorage.getItem('wheat_engine') || 'cv'; } catch (e) { return 'cv'; } })(),
+      tileDensity: 'auto',
       bgMode: 'auto',
       sensitivity: 0,
       splitStrength: 55,
@@ -41,6 +42,7 @@
     },
     visual: {
       showNumbers: true,
+      maskCounted: false,
       markerScale: 1.0,
       themeKey: 'emerald'
     },
@@ -68,8 +70,11 @@
   const elDetectingPill = $('detecting-pill');
   const elDetectingPillText = $('detecting-pill-text');
   const btnEngineToggle = $('btn-engine-toggle');
+  const btnMaskToggle = $('btn-mask-toggle');
+  const toggleMaskCounted = $('toggle-mask-counted');
   const lblEnginePill = $('lbl-engine-pill');
   const lblEngineDesc = $('lbl-engine-desc');
+  const lblTileDensity = $('lbl-tile-density');
   const elTuningSheet = $('tuning-sheet');
   const elDetectMeta = $('detect-meta-text');
   const elToast = $('toast');
@@ -535,9 +540,21 @@
     document.querySelectorAll('#engine-mode-group .seg-btn').forEach((btn) => {
       btn.classList.toggle('active', btn.dataset.engine === state.params.engine);
     });
-    if (lblEnginePill) lblEnginePill.textContent = isAI ? '🧠 AI 深度' : '⚡ 极速';
+    if (lblEnginePill) lblEnginePill.textContent = isAI ? '🧠 AI' : '⚡ 极速';
     if (btnEngineToggle) btnEngineToggle.classList.toggle('active', isAI);
-    if (lblEngineDesc) lblEngineDesc.textContent = isAI ? 'YOLO26s 离线精算' : '本地极速分块';
+    if (lblEngineDesc) lblEngineDesc.textContent = isAI ? 'YOLO26s 细切蒙版' : '本地极速分块';
+
+    const td = String(state.params.tileDensity || 'auto');
+    document.querySelectorAll('#tile-density-group .seg-btn').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.density === td);
+    });
+    if (lblTileDensity) lblTileDensity.textContent = td === 'auto' ? '自动(默认3×3)' : `${td}×${td} 均匀细切`;
+
+    if (btnMaskToggle) btnMaskToggle.classList.toggle('active', !!state.visual.maskCounted);
+    if (toggleMaskCounted) {
+      toggleMaskCounted.classList.toggle('on', !!state.visual.maskCounted);
+      toggleMaskCounted.setAttribute('aria-checked', String(!!state.visual.maskCounted));
+    }
 
     inputBatchNote.value = state.batchNote;
     inputWeightGrams.value = state.weightGrams;
@@ -969,9 +986,31 @@
     });
   }
 
+  function setMaskCounted(on) {
+    state.visual.maskCounted = !!on;
+    stage.setVisualOptions({ maskCounted: state.visual.maskCounted });
+    syncParamsToUI();
+    showToast(state.visual.maskCounted ? '已开启蒙版涂色：已计数麦粒被遮罩，漏检一眼现形' : '已关闭蒙版涂色', 1800);
+  }
+
+  if (btnMaskToggle) {
+    btnMaskToggle.addEventListener('click', () => setMaskCounted(!state.visual.maskCounted));
+  }
+  if (toggleMaskCounted) {
+    toggleMaskCounted.addEventListener('click', () => setMaskCounted(!state.visual.maskCounted));
+  }
+
   document.querySelectorAll('#engine-mode-group .seg-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
       setEngineMode(btn.dataset.engine, true);
+    });
+  });
+
+  document.querySelectorAll('#tile-density-group .seg-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.params.tileDensity = btn.dataset.density;
+      syncParamsToUI();
+      if (state.image) runDetection(true);
     });
   });
 

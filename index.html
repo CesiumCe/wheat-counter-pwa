@@ -169,7 +169,10 @@
               <rect x="3" y="14" width="7" height="7" />
               <rect x="14" y="14" width="7" height="7" />
             </svg>
-            <span>逐块复核</span>
+            <span>逐块</span>
+          </button>
+          <button id="btn-mask-toggle" class="compare-btn tile-review-btn" title="将已计数麦粒涂色遮罩，切块不重数、漏检一眼现形">
+            <span>🎨 蒙版</span>
           </button>
           <button id="btn-engine-toggle" class="compare-btn tile-review-btn" title="切换极速算法 / AI 深度模型 (YOLO26s 离线推理)">
             <span id="lbl-engine-pill">⚡ 极速</span>
@@ -230,6 +233,19 @@
 
               <div class="control-row">
                 <div class="control-label-line">
+                  <span>分块细度（切更细更均匀，减少漏检）</span>
+                  <span id="lbl-tile-density" class="control-value">自动</span>
+                </div>
+                <div class="segmented" id="tile-density-group">
+                  <button class="seg-btn active" data-density="auto">自动</button>
+                  <button class="seg-btn" data-density="2">2×2</button>
+                  <button class="seg-btn" data-density="3">3×3</button>
+                  <button class="seg-btn" data-density="4">4×4</button>
+                </div>
+              </div>
+
+              <div class="control-row">
+                <div class="control-label-line">
                   <span>背景衬底模式</span>
                   <span id="lbl-bg-detected" class="control-value">自动判断</span>
                 </div>
@@ -275,6 +291,11 @@
               <div class="toggle-line">
                 <span>显示颗粒编号 (1, 2, 3...)</span>
                 <button id="toggle-numbers" class="switch on" role="switch" aria-checked="true" aria-label="显示颗粒编号"></button>
+              </div>
+
+              <div class="toggle-line">
+                <span>已计数蒙版涂色（防跨块重数 · 突出漏检）</span>
+                <button id="toggle-mask-counted" class="switch" role="switch" aria-checked="false" aria-label="已计数蒙版涂色"></button>
               </div>
 
               <div class="control-row">

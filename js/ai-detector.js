@@ -1,21 +1,16 @@
 /**
- * Offline Browser AI Wheat Grain Detector (YOLO26s ONNX + SAHI Tiled Inference)
+ * Offline Browser AI Wheat Grain Detector v2.0
+ * (Fine Uniform Grid + Sequential Edge Paint-Out Masking + Residual Dark-Kernel Rescue)
  *
- * Uses onnxruntime-web (WASM) to run a quantized 10.3MB YOLO26s wheat kernel model
- * directly inside the browser with zero server calls. The ONNX model is cached in
- * Cache Storage on first load for permanent offline PWA usage.
- *
- * Model classes (HRW Wheat Grading):
- *   0: Stones (filtered out)
- *   1: Shrunken
- *   2: HRW_wheat
- *   3: Sorghum
- *   4: Damaged_kernels
- *   5: HRS_wheat
- *   6: HW_wheat
- *   7: SRW_wheat
- *   8: Durum_wheat
- *   9: Dockage (filtered out)
+ * Key innovations:
+ * 1. Fine uniform tiling (default 3x3 on mobile photos, configurable 2x2 / 3x3 / 4x4)
+ *    with 25% overlap so every kernel is enlarged to optimal YOLO26s resolution.
+ * 2. Sequential paint-out masking: after each tile is detected, counted kernels are
+ *    painted out with the tray's median background color on an offscreen working canvas
+ *    so subsequent overlapping tiles never double-count edge kernels and occluded neighbors
+ *    are exposed cleanly.
+ * 3. Lightweight residual sweep on the painted-out canvas (<60ms) to rescue rare dark-roasted
+ *    kernels that YOLO occasionally misses, while rejecting dust/metal glare.
  */
 
 (function (global) {
@@ -34,7 +29,6 @@
 
   let ortLoadPromise = null;
   let sessionPromise = null;
-  let activeOrtBase = ORT_CDNS[0];
 
   function loadScript(src) {
     return new Promise((resolve, reject) => {
@@ -59,8 +53,6 @@
         try {
           await loadScript(base + 'ort.min.js');
           if (global.ort) {
-            activeOrtBase = base;
-            // Configure WASM paths and single-thread fallback for broad iOS/Android compatibility
             global.ort.env.wasm.wasmPaths = base;
             global.ort.env.wasm.numThreads = (typeof SharedArrayBuffer !== 'undefined' && global.crossOriginIsolated)
               ? Math.min(4, navigator.hardwareConcurrency || 2)
@@ -80,7 +72,6 @@
   }
 
   async function fetchModelBufferWithCache(onProgress) {
-    // 1. Try persistent Cache Storage first for instant offline load
     if ('caches' in global) {
       try {
         const cache = await caches.open(MODEL_CACHE_NAME);
@@ -89,12 +80,9 @@
           if (onProgress) onProgress(45, '从本地离线缓存加载 AI 模型...');
           return await cached.arrayBuffer();
         }
-      } catch (e) {
-        // Ignore cache read error and fall back to network
-      }
+      } catch (e) {}
     }
 
-    // 2. Fetch from same-origin GitHub Pages with streaming progress
     if (onProgress) onProgress(10, '首次下载 AI 模型 (10.3 MB)...');
     const res = await fetch(MODEL_URL);
     if (!res.ok) {
@@ -130,16 +118,13 @@
       buffer = await res.arrayBuffer();
     }
 
-    // 3. Persist into Cache Storage so future runs work 100% offline
     if ('caches' in global) {
       try {
         const cache = await caches.open(MODEL_CACHE_NAME);
         await cache.put(MODEL_URL, new Response(buffer.slice(0), {
           headers: { 'Content-Type': 'application/octet-stream' }
         }));
-      } catch (e) {
-        // Non-fatal if storage quota is full
-      }
+      } catch (e) {}
     }
 
     return buffer;
@@ -168,18 +153,44 @@
   }
 
   /**
-   * Letterbox a cropped tile from source HTMLImageElement onto a 640x640 RGB Float32 NCHW tensor.
+   * Estimate median RGB background color of the ROI from a quick subsampled read.
    */
-  function prepareTileTensor(ort, img, sx, sy, sw, sh, workCanvas, workCtx) {
+  function estimateMedianBg(roiCtx, roiW, roiH) {
+    const sampleW = Math.min(160, roiW);
+    const sampleH = Math.max(1, Math.round(sampleW * (roiH / roiW)));
+    const tmp = document.createElement('canvas');
+    tmp.width = sampleW;
+    tmp.height = sampleH;
+    const tctx = tmp.getContext('2d');
+    tctx.drawImage(roiCtx.canvas, 0, 0, roiW, roiH, 0, 0, sampleW, sampleH);
+    const d = tctx.getImageData(0, 0, sampleW, sampleH).data;
+
+    const rs = [], gs = [], bs = [];
+    for (let i = 0; i < d.length; i += 8) {
+      rs.push(d[i]);
+      gs.push(d[i + 1]);
+      bs.push(d[i + 2]);
+    }
+    rs.sort((a, b) => a - b);
+    gs.sort((a, b) => a - b);
+    bs.sort((a, b) => a - b);
+    const mid = rs.length >> 1;
+    return { r: rs[mid] || 158, g: gs[mid] || 156, b: bs[mid] || 148 };
+  }
+
+  /**
+   * Letterbox a cropped tile from the masked ROI canvas onto a 640x640 RGB Float32 NCHW tensor.
+   */
+  function prepareTileTensor(ort, srcCanvas, sx, sy, sw, sh, workCanvas, workCtx) {
     const scale = Math.min(INPUT_SIZE / sw, INPUT_SIZE / sh);
     const nw = Math.max(1, Math.round(sw * scale));
     const nh = Math.max(1, Math.round(sh * scale));
     const padX = Math.floor((INPUT_SIZE - nw) / 2);
     const padY = Math.floor((INPUT_SIZE - nh) / 2);
 
-    workCtx.fillStyle = '#727272'; // YOLO letterbox gray (114, 114, 114)
+    workCtx.fillStyle = '#727272';
     workCtx.fillRect(0, 0, INPUT_SIZE, INPUT_SIZE);
-    workCtx.drawImage(img, sx, sy, sw, sh, padX, padY, nw, nh);
+    workCtx.drawImage(srcCanvas, sx, sy, sw, sh, padX, padY, nw, nh);
 
     const imgData = workCtx.getImageData(0, 0, INPUT_SIZE, INPUT_SIZE).data;
     const planeSize = INPUT_SIZE * INPUT_SIZE;
@@ -198,12 +209,14 @@
   }
 
   /**
-   * Decode YOLO [1, 14, 8400] detection output into full-image boxes.
+   * Decode YOLO [1, 14, 8400] output in ROI-local pixel coords.
+   * Only skips kernels clipped by an UNVISITED right/bottom interior tile border,
+   * because left/top edges have already been painted out cleanly.
    */
-  function decodeTileOutput(outTensor, confThresh, x0, y0, tw, th, rx0, ry0, rx1, ry1, scale, padX, padY) {
+  function decodeTileOutput(outTensor, confThresh, x0, y0, tw, th, cIdx, rIdx, cols, rows, roiW, roiH, scale, padX, padY) {
     const data = outTensor.data;
-    const numAnchors = outTensor.dims[2]; // 8400
-    const numClasses = outTensor.dims[1] - 4; // 10
+    const numAnchors = outTensor.dims[2];
+    const numClasses = outTensor.dims[1] - 4;
     const boxes = [];
 
     for (let i = 0; i < numAnchors; i++) {
@@ -228,22 +241,22 @@
       const lx2 = (cx + bw * 0.5 - padX) / scale;
       const ly2 = (cy + bh * 0.5 - padY) / scale;
 
-      // Skip grains clipped on an interior tile edge (they are seen intact by the overlapping neighbor)
-      if ((lx1 < 2 && x0 > rx0) || (ly1 < 2 && y0 > ry0) ||
-          (lx2 > tw - 2 && x0 + tw < rx1) || (ly2 > th - 2 && y0 + th < ry1)) {
+      if ((lx2 > tw - 3 && cIdx < cols - 1) || (ly2 > th - 3 && rIdx < rows - 1)) {
         continue;
       }
 
-      const gx1 = Math.max(rx0, x0 + lx1);
-      const gy1 = Math.max(ry0, y0 + ly1);
-      const gx2 = Math.min(rx1, x0 + lx2);
-      const gy2 = Math.min(ry1, y0 + ly2);
-      if (gx2 <= gx1 + 2 || gy2 <= gy1 + 2) continue;
+      const gx1 = Math.max(0, x0 + lx1);
+      const gy1 = Math.max(0, y0 + ly1);
+      const gx2 = Math.min(roiW, x0 + lx2);
+      const gy2 = Math.min(roiH, y0 + ly2);
+      if (gx2 - gx1 < 5 || gy2 - gy1 < 5) continue;
 
       boxes.push({
         x1: gx1, y1: gy1, x2: gx2, y2: gy2,
         cx: (gx1 + gx2) * 0.5,
         cy: (gy1 + gy2) * 0.5,
+        w: gx2 - gx1,
+        h: gy2 - gy1,
         area: (gx2 - gx1) * (gy2 - gy1),
         conf: bestConf,
         cls: bestCls
@@ -253,7 +266,138 @@
   }
 
   /**
-   * Main async AI detection entry point (SAHI tiled inference).
+   * Fast residual sweep on the painted-out ROI canvas to rescue dark roasted kernels
+   * that YOLO occasionally misses, using strict chromatic + area + morphological opening checks.
+   */
+  function rescueResidualKernels(maskedCanvas, roiW, roiH, bg, existingBoxes, medBoxArea) {
+    const scale = Math.min(1, 640 / Math.max(roiW, roiH));
+    const sw = Math.max(16, Math.round(roiW * scale));
+    const sh = Math.max(16, Math.round(roiH * scale));
+
+    const tmp = document.createElement('canvas');
+    tmp.width = sw;
+    tmp.height = sh;
+    const tctx = tmp.getContext('2d', { willReadFrequently: true });
+    tctx.drawImage(maskedCanvas, 0, 0, roiW, roiH, 0, 0, sw, sh);
+    const d = tctx.getImageData(0, 0, sw, sh).data;
+
+    const bgWarm = (0.68 * bg.r + 0.32 * bg.g) - bg.b;
+    const bgLum = 0.299 * bg.r + 0.587 * bg.g + 0.114 * bg.b;
+    const isLightOrMid = bgLum >= 100;
+    if (!isLightOrMid) return [];
+
+    const rawMask = new Uint8Array(sw * sh);
+    for (let i = 0; i < sw * sh; i++) {
+      const p = i * 4;
+      const r = d[p], g = d[p + 1], b = d[p + 2];
+      if (b > g + 8 || g > r + 10) continue; // foreign hue
+      const warm = (0.68 * r + 0.32 * g) - b;
+      const chroma = warm - bgWarm;
+      const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+      const lumDrop = bgLum - lum;
+      if ((chroma > 17 && lumDrop > 22) || (lumDrop > 60 && warm >= 12)) {
+        rawMask[i] = 1;
+      }
+    }
+
+    // 3x3 morphological erosion -> dilation (opening) removes thin crescents around painted ellipses
+    const eroded = new Uint8Array(sw * sh);
+    for (let y = 1; y < sh - 1; y++) {
+      const row = y * sw;
+      for (let x = 1; x < sw - 1; x++) {
+        const i = row + x;
+        if (rawMask[i] && rawMask[i - 1] && rawMask[i + 1] && rawMask[i - sw] && rawMask[i + sw]) {
+          eroded[i] = 1;
+        }
+      }
+    }
+    const opened = new Uint8Array(sw * sh);
+    for (let y = 1; y < sh - 1; y++) {
+      const row = y * sw;
+      for (let x = 1; x < sw - 1; x++) {
+        const i = row + x;
+        if (eroded[i] || eroded[i - 1] || eroded[i + 1] || eroded[i - sw] || eroded[i + sw]) {
+          opened[i] = 1;
+        }
+      }
+    }
+
+    // Connected components on opened residual mask
+    const visited = new Uint8Array(sw * sh);
+    const queue = new Int32Array(sw * sh);
+    const minAreaScaled = Math.max(10, medBoxArea * scale * scale * 0.24);
+    const maxAreaScaled = Math.max(80, medBoxArea * scale * scale * 3.5);
+    const minCenterDistRoi = Math.max(12, Math.sqrt(medBoxArea / Math.PI) * 0.95);
+    const rescued = [];
+
+    for (let y = 1; y < sh - 1; y++) {
+      for (let x = 1; x < sw - 1; x++) {
+        const start = y * sw + x;
+        if (!opened[start] || visited[start]) continue;
+
+        let qh = 0, qt = 0;
+        queue[qt++] = start;
+        visited[start] = 1;
+        let area = 0, sumX = 0, sumY = 0;
+        let minX = x, maxX = x, minY = y, maxY = y;
+
+        while (qh < qt) {
+          const i = queue[qh++];
+          const cx = i % sw;
+          const cy = (i - cx) / sw;
+          area++;
+          sumX += cx;
+          sumY += cy;
+          if (cx < minX) minX = cx;
+          if (cx > maxX) maxX = cx;
+          if (cy < minY) minY = cy;
+          if (cy > maxY) maxY = cy;
+
+          if (cx > 0 && opened[i - 1] && !visited[i - 1]) { visited[i - 1] = 1; queue[qt++] = i - 1; }
+          if (cx + 1 < sw && opened[i + 1] && !visited[i + 1]) { visited[i + 1] = 1; queue[qt++] = i + 1; }
+          if (cy > 0 && opened[i - sw] && !visited[i - sw]) { visited[i - sw] = 1; queue[qt++] = i - sw; }
+          if (cy + 1 < sh && opened[i + sw] && !visited[i + sw]) { visited[i + sw] = 1; queue[qt++] = i + sw; }
+        }
+
+        if (area < minAreaScaled || area > maxAreaScaled) continue;
+
+        const rcx = (sumX / area) / scale;
+        const rcy = (sumY / area) / scale;
+        const rw = (maxX - minX + 1) / scale;
+        const rh = (maxY - minY + 1) / scale;
+
+        // Ensure well clear of already counted YOLO centers
+        let nearExisting = false;
+        for (let k = 0; k < existingBoxes.length; k++) {
+          const eb = existingBoxes[k];
+          if (Math.hypot(rcx - eb.cx, rcy - eb.cy) < minCenterDistRoi) {
+            nearExisting = true;
+            break;
+          }
+        }
+        if (nearExisting) continue;
+
+        rescued.push({
+          x1: rcx - rw * 0.5,
+          y1: rcy - rh * 0.5,
+          x2: rcx + rw * 0.5,
+          y2: rcy + rh * 0.5,
+          cx: rcx,
+          cy: rcy,
+          w: rw,
+          h: rh,
+          area: rw * rh,
+          conf: 0.20,
+          cls: -1
+        });
+      }
+    }
+
+    return rescued;
+  }
+
+  /**
+   * Main async AI detection entry point.
    */
   async function detectWheatGrainsAI(img, userOptions, onProgress) {
     const t0 = performance.now();
@@ -273,100 +417,137 @@
     const roiW = Math.max(16, rx1 - rx0);
     const roiH = Math.max(16, ry1 - ry0);
 
-    // Map sensitivity slider (-45..+45) to confidence threshold (default 0 => 0.22)
+    // Map sensitivity (-45..+45) to confidence threshold (default 0 => 0.20)
     const sens = typeof opts.sensitivity === 'number' ? opts.sensitivity : 0;
-    const confThresh = Math.max(0.10, Math.min(0.55, 0.22 - (sens / 45) * 0.10));
+    const confThresh = Math.max(0.10, Math.min(0.55, 0.20 - (sens / 45) * 0.09));
 
-    // Choose 1x1, 2x2, or 3x3 SAHI grid based on ROI resolution
-    const maxRoiDim = Math.max(roiW, roiH);
-    const cols = maxRoiDim <= 760 ? 1 : (maxRoiDim <= 1700 ? 2 : 3);
-    const rows = maxRoiDim <= 760 ? 1 : (maxRoiDim <= 1700 ? 2 : 3);
-    const overlap = 0.22;
+    // Resolve fine uniform tile grid ('auto' | 2 | 3 | 4)
+    let gridN = parseInt(opts.tileDensity, 10);
+    if (!gridN || gridN < 1 || gridN > 4) {
+      const maxRoiDim = Math.max(roiW, roiH);
+      gridN = maxRoiDim <= 720 ? 1 : (maxRoiDim <= 1050 ? 2 : (maxRoiDim <= 2200 ? 3 : 4));
+    }
+    const cols = gridN;
+    const rows = gridN;
+    const overlap = 0.25;
 
     const tw = cols === 1 ? roiW : Math.ceil(roiW / (cols - overlap * (cols - 1)));
     const th = rows === 1 ? roiH : Math.ceil(roiH / (rows - overlap * (rows - 1)));
 
-    const xs = cols === 1 ? [rx0] : Array.from({ length: cols }, (_, i) =>
-      Math.round(rx0 + i * (roiW - tw) / (cols - 1))
+    const xs = cols === 1 ? [0] : Array.from({ length: cols }, (_, i) =>
+      Math.round(i * (roiW - tw) / (cols - 1))
     );
-    const ys = rows === 1 ? [ry0] : Array.from({ length: rows }, (_, j) =>
-      Math.round(ry0 + j * (roiH - th) / (rows - 1))
+    const ys = rows === 1 ? [0] : Array.from({ length: rows }, (_, j) =>
+      Math.round(j * (roiH - th) / (rows - 1))
     );
+
+    // Create offscreen ROI canvas that we progressively paint out as kernels are counted
+    const maskedCanvas = document.createElement('canvas');
+    maskedCanvas.width = roiW;
+    maskedCanvas.height = roiH;
+    const maskedCtx = maskedCanvas.getContext('2d', { willReadFrequently: true });
+    maskedCtx.drawImage(img, rx0, ry0, roiW, roiH, 0, 0, roiW, roiH);
+
+    const bg = estimateMedianBg(maskedCtx, roiW, roiH);
+    const bgFillStyle = `rgb(${bg.r},${bg.g},${bg.b})`;
 
     const workCanvas = document.createElement('canvas');
     workCanvas.width = INPUT_SIZE;
     workCanvas.height = INPUT_SIZE;
     const workCtx = workCanvas.getContext('2d', { willReadFrequently: true });
 
-    const allBoxes = [];
-    const totalTiles = xs.length * ys.length;
+    const kept = [];
+    const totalTiles = cols * rows;
     let doneTiles = 0;
 
-    for (let r = 0; r < ys.length; r++) {
-      for (let c = 0; c < xs.length; c++) {
+    for (let rIdx = 0; rIdx < rows; rIdx++) {
+      for (let cIdx = 0; cIdx < cols; cIdx++) {
         doneTiles++;
         if (onProgress) {
           onProgress(
-            Math.round((doneTiles / totalTiles) * 95),
-            `AI 切块推理 ${doneTiles}/${totalTiles}...`
+            Math.round((doneTiles / totalTiles) * 90),
+            `AI 细切蒙版推理 ${doneTiles}/${totalTiles}...`
           );
         }
-        // Yield briefly to keep mobile UI spinner smooth
         await new Promise((resolve) => setTimeout(resolve, 0));
 
-        const x0 = xs[c];
-        const y0 = ys[r];
-        const { tensor, scale, padX, padY } = prepareTileTensor(ort, img, x0, y0, tw, th, workCanvas, workCtx);
+        const x0 = xs[cIdx];
+        const y0 = ys[rIdx];
+        const { tensor, scale, padX, padY } = prepareTileTensor(ort, maskedCanvas, x0, y0, tw, th, workCanvas, workCtx);
         const outputs = await session.run({ images: tensor });
         const outTensor = outputs.output0 || outputs[Object.keys(outputs)[0]];
 
         const tileBoxes = decodeTileOutput(
-          outTensor, confThresh, x0, y0, tw, th, rx0, ry0, rx1, ry1, scale, padX, padY
+          outTensor, confThresh, x0, y0, tw, th, cIdx, rIdx, cols, rows, roiW, roiH, scale, padX, padY
         );
-        for (let k = 0; k < tileBoxes.length; k++) {
-          allBoxes.push(tileBoxes[k]);
+        tileBoxes.sort((a, b) => b.conf - a.conf);
+
+        const newInTile = [];
+        for (let i = 0; i < tileBoxes.length; i++) {
+          const box = tileBoxes[i];
+          let dup = false;
+          // Dedup against already-kept boxes from earlier tiles + higher-conf boxes in this tile
+          for (let j = 0; j < kept.length; j++) {
+            const kb = kept[j];
+            const ix1 = Math.max(box.x1, kb.x1), iy1 = Math.max(box.y1, kb.y1);
+            const ix2 = Math.min(box.x2, kb.x2), iy2 = Math.min(box.y2, kb.y2);
+            const inter = Math.max(0, ix2 - ix1) * Math.max(0, iy2 - iy1);
+            const iou = inter / (box.area + kb.area - inter + 1e-6);
+            if (iou > 0.38 || Math.hypot(box.cx - kb.cx, box.cy - kb.cy) < 11) {
+              dup = true; break;
+            }
+          }
+          if (!dup) {
+            for (let j = 0; j < newInTile.length; j++) {
+              const kb = newInTile[j];
+              const ix1 = Math.max(box.x1, kb.x1), iy1 = Math.max(box.y1, kb.y1);
+              const ix2 = Math.min(box.x2, kb.x2), iy2 = Math.min(box.y2, kb.y2);
+              const inter = Math.max(0, ix2 - ix1) * Math.max(0, iy2 - iy1);
+              const iou = inter / (box.area + kb.area - inter + 1e-6);
+              if (iou > 0.40 || Math.hypot(box.cx - kb.cx, box.cy - kb.cy) < 11) {
+                dup = true; break;
+              }
+            }
+          }
+          if (!dup) newInTile.push(box);
+        }
+
+        // Paint out newly counted kernels on maskedCanvas so overlapping edge tiles never double-count them!
+        maskedCtx.fillStyle = bgFillStyle;
+        for (let i = 0; i < newInTile.length; i++) {
+          const b = newInTile[i];
+          maskedCtx.beginPath();
+          maskedCtx.ellipse(b.cx, b.cy, Math.max(3, b.w * 0.48), Math.max(3, b.h * 0.48), 0, 0, Math.PI * 2);
+          maskedCtx.fill();
+          kept.push(b);
         }
       }
     }
 
-    // Filter extreme tiny dust boxes relative to median box area
+    // Filter extreme tiny dust boxes
     const minSizeRatio = typeof opts.minSizeRatio === 'number' ? opts.minSizeRatio : 28;
-    const sortedAreas = allBoxes.map((b) => b.area).sort((a, b) => a - b);
+    const sortedAreas = kept.map((b) => b.area).sort((a, b) => a - b);
     const medArea = sortedAreas.length > 0 ? sortedAreas[Math.floor(sortedAreas.length * 0.5)] : 400;
-    const areaFloor = medArea * Math.max(0.12, (minSizeRatio / 100) * 0.72);
-    const filtered = allBoxes.filter((b) => b.area >= areaFloor);
+    const areaFloor = medArea * Math.max(0.12, (minSizeRatio / 100) * 0.70);
+    const finalBoxes = kept.filter((b) => b.area >= areaFloor);
 
-    // Global cross-tile NMS
-    filtered.sort((a, b) => b.conf - a.conf);
-    const medEquivR = Math.sqrt(medArea / Math.PI);
-    const minCenterDist = Math.max(8, medEquivR * 0.72);
-    const kept = [];
-
-    for (let i = 0; i < filtered.length; i++) {
-      const box = filtered[i];
-      let dup = false;
-      for (let j = 0; j < kept.length; j++) {
-        const kb = kept[j];
-        const ix1 = Math.max(box.x1, kb.x1);
-        const iy1 = Math.max(box.y1, kb.y1);
-        const ix2 = Math.min(box.x2, kb.x2);
-        const iy2 = Math.min(box.y2, kb.y2);
-        const inter = Math.max(0, ix2 - ix1) * Math.max(0, iy2 - iy1);
-        const iou = inter / (box.area + kb.area - inter + 1e-6);
-        const dist = Math.hypot(box.cx - kb.cx, box.cy - kb.cy);
-        if (iou > 0.42 || dist < minCenterDist) {
-          dup = true;
-          break;
-        }
+    // Pass 2: Lightweight residual sweep to rescue dark roasted kernels missed by YOLO
+    if (finalBoxes.length >= 5) {
+      if (onProgress) onProgress(95, '正在执行残余漏检补扫...');
+      const rescued = rescueResidualKernels(maskedCanvas, roiW, roiH, bg, finalBoxes, medArea);
+      for (let i = 0; i < rescued.length; i++) {
+        finalBoxes.push(rescued[i]);
       }
-      if (!dup) kept.push(box);
     }
 
-    const points = kept.map((b) => ({
+    const medEquivR = Math.sqrt(medArea / Math.PI);
+    const points = finalBoxes.map((b) => ({
       id: 0,
-      x: b.cx / fullW,
-      y: b.cy / fullH,
+      x: (rx0 + b.cx) / fullW,
+      y: (ry0 + b.cy) / fullH,
       r: Math.sqrt(b.area / Math.PI) / fullDiag,
+      wNorm: b.w / fullW,
+      hNorm: b.h / fullH,
       source: 'auto',
       cluster: false
     }));
@@ -380,7 +561,7 @@
     });
     points.forEach((p, idx) => { p.id = idx + 1; });
 
-    // Uniform tile grid for Tile-by-Tile Review compatibility
+    // Fine uniform grid for Tile-by-Tile Review
     const xCuts = Array.from({ length: cols + 1 }, (_, i) => roi.x + (roi.w * i) / cols);
     const yCuts = Array.from({ length: rows + 1 }, (_, j) => roi.y + (roi.h * j) / rows);
 

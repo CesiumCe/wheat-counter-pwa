@@ -1301,9 +1301,10 @@
       }
     }
 
-    // Choose tile grid so each tile is ~550..820 native pixels (sharp 1:1 grain seams!)
-    const cols = Math.max(2, Math.min(4, Math.round(roiPxW / 640)));
-    const rows = Math.max(2, Math.min(4, Math.round(roiPxH / 640)));
+    // Choose tile grid (respecting user tileDensity '2'|'3'|'4' or auto)
+    const manualGrid = parseInt(opts.tileDensity, 10);
+    const cols = (manualGrid >= 2 && manualGrid <= 4) ? manualGrid : Math.max(2, Math.min(4, Math.round(roiPxW / 640)));
+    const rows = (manualGrid >= 2 && manualGrid <= 4) ? manualGrid : Math.max(2, Math.min(4, Math.round(roiPxH / 640)));
 
     const coarseXCuts = findContentAwareCuts(colProj, cx0, cx1, cols);
     const coarseYCuts = findContentAwareCuts(rowProj, cy0, cy1, rows);

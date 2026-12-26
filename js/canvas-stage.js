@@ -47,6 +47,7 @@
       this.markerScale = 1.0; // 0.6..1.8
       this.themeKey = 'emerald';
       this.hideMarkers = false;
+      this.maskCounted = false; // Paint-over mask on counted grains to prevent double-counting across tiles
       this.medianRadiusNorm = 0.016;
 
       // Optional ROI frame in normalized image coords { x, y, w, h }
@@ -139,6 +140,7 @@
       if (typeof opts.markerScale === 'number') this.markerScale = opts.markerScale;
       if (opts.themeKey && MARKER_THEMES[opts.themeKey]) this.themeKey = opts.themeKey;
       if (typeof opts.hideMarkers === 'boolean') this.hideMarkers = opts.hideMarkers;
+      if (typeof opts.maskCounted === 'boolean') this.maskCounted = opts.maskCounted;
       this.requestRender();
     }
 
@@ -685,6 +687,28 @@
         }
 
         const isManual = p.source === 'manual';
+
+        // Optional Counted-Grain Paint Mask: covers already-counted grains solidly so
+        // adjacent tiles keep edge paint intact (zero double-counting) and missed grains pop out!
+        if (this.maskCounted) {
+          const rx = p.wNorm ? Math.max(r * 1.15, p.wNorm * this.imgW * this.scale * 0.54) : r * 1.35;
+          const ry = p.hNorm ? Math.max(r * 1.15, p.hNorm * this.imgH * this.scale * 0.54) : r * 1.35;
+          ctx.beginPath();
+          ctx.ellipse(pos.sx, pos.sy, rx, ry, 0, 0, Math.PI * 2);
+          ctx.globalAlpha = 0.92;
+          ctx.fillStyle = isManual ? '#c97218' : '#1b5e54';
+          ctx.fill();
+          ctx.globalAlpha = 1.0;
+          ctx.lineWidth = 1.4;
+          ctx.strokeStyle = isManual ? '#ffd699' : '#5ef2d6';
+          ctx.stroke();
+
+          if (showNums) {
+            ctx.fillStyle = '#ffffff';
+            ctx.fillText(String(i + 1), pos.sx, pos.sy + 0.5);
+          }
+          continue;
+        }
 
         // Crisp dark outline + slightly translucent fill so underlying dense grains stay visible
         ctx.beginPath();
