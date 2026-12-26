@@ -421,27 +421,10 @@
     const sens = typeof opts.sensitivity === 'number' ? opts.sensitivity : 0;
     const confThresh = Math.max(0.10, Math.min(0.55, 0.20 - (sens / 45) * 0.09));
 
-    // Resolve fine uniform tile grid ('auto' | 2 | 3 | 4)
-    let gridN = parseInt(opts.tileDensity, 10);
-    if (!gridN || gridN < 1 || gridN > 4) {
-      const maxRoiDim = Math.max(roiW, roiH);
-      gridN = maxRoiDim <= 720 ? 1 : (maxRoiDim <= 1050 ? 2 : (maxRoiDim <= 2200 ? 3 : 4));
-    }
-    const cols = gridN;
-    const rows = gridN;
-    const overlap = 0.25;
-
-    const tw = cols === 1 ? roiW : Math.ceil(roiW / (cols - overlap * (cols - 1)));
-    const th = rows === 1 ? roiH : Math.ceil(roiH / (rows - overlap * (rows - 1)));
-
-    const xs = cols === 1 ? [0] : Array.from({ length: cols }, (_, i) =>
-      Math.round(i * (roiW - tw) / (cols - 1))
-    );
-    const ys = rows === 1 ? [0] : Array.from({ length: rows }, (_, j) =>
-      Math.round(j * (roiH - th) / (rows - 1))
-    );
-
-    // Create offscreen ROI canvas that we progressively paint out as kernels are counted
+    // Step 1: Always run a fast full-ROI pass first (Standard SAHI full-image pass).
+    // This both: (a) measures actual grain pixel size to choose optimal tiling automatically,
+    // and (b) guarantees large/seam-straddling kernels are NEVER missed by over-zooming!
+    if (onProgress) onProgress(12, 'AI 全局尺度探测...');
     const maskedCanvas = document.createElement('canvas');
     maskedCanvas.width = roiW;
     maskedCanvas.height = roiH;
@@ -456,71 +439,152 @@
     workCanvas.height = INPUT_SIZE;
     const workCtx = workCanvas.getContext('2d', { willReadFrequently: true });
 
-    const kept = [];
+    const fullPrep = prepareTileTensor(ort, maskedCanvas, 0, 0, roiW, roiH, workCanvas, workCtx);
+    const fullOuts = await session.run({ images: fullPrep.tensor });
+    const fullOutTensor = fullOuts.output0 || fullOuts[Object.keys(fullOuts)[0]];
+    const fullBoxesRaw = decodeTileOutput(
+      fullOutTensor, confThresh, 0, 0, roiW, roiH, 0, 0, 1, 1, roiW, roiH,
+      fullPrep.scale, fullPrep.padX, fullPrep.padY
+    );
+    fullBoxesRaw.sort((a, b) => b.conf - a.conf);
+    const fullBoxes = [];
+    for (let i = 0; i < fullBoxesRaw.length; i++) {
+      const box = fullBoxesRaw[i];
+      let dup = false;
+      for (let j = 0; j < fullBoxes.length; j++) {
+        const kb = fullBoxes[j];
+        const ix1 = Math.max(box.x1, kb.x1), iy1 = Math.max(box.y1, kb.y1);
+        const ix2 = Math.min(box.x2, kb.x2), iy2 = Math.min(box.y2, kb.y2);
+        const inter = Math.max(0, ix2 - ix1) * Math.max(0, iy2 - iy1);
+        if (inter / (box.area + kb.area - inter + 1e-6) > 0.42) { dup = true; break; }
+      }
+      if (!dup) fullBoxes.push(box);
+    }
+
+    // Measure median grain size in the 640px full-image view to decide if tiling is needed
+    let medGrainIn640 = 0;
+    if (fullBoxes.length >= 4) {
+      const dims = fullBoxes.map((b) => Math.max(b.w, b.h) * fullPrep.scale).sort((a, b) => a - b);
+      medGrainIn640 = dims[dims.length >> 1];
+    }
+
+    // Resolve fine uniform tile grid ('auto' | 2 | 3 | 4)
+    let gridN = parseInt(opts.tileDensity, 10);
+    if (!gridN || gridN < 1 || gridN > 4) {
+      if (medGrainIn640 >= 28) {
+        // Close-up photo where grains are already at YOLO's optimal 30..65px scale -> 1x1 avoids over-zoom misses!
+        gridN = 1;
+      } else if (medGrainIn640 > 0) {
+        // Distant/dense photo -> tile so each grain scales up toward ~36px
+        gridN = Math.max(2, Math.min(4, Math.round(36 / Math.max(8, medGrainIn640))));
+      } else {
+        const maxRoiDim = Math.max(roiW, roiH);
+        gridN = maxRoiDim <= 720 ? 1 : (maxRoiDim <= 1050 ? 2 : 3);
+      }
+    }
+
+    const cols = gridN;
+    const rows = gridN;
+    const overlap = 0.25;
     const totalTiles = cols * rows;
-    let doneTiles = 0;
+    const kept = [];
 
-    for (let rIdx = 0; rIdx < rows; rIdx++) {
-      for (let cIdx = 0; cIdx < cols; cIdx++) {
-        doneTiles++;
-        if (onProgress) {
-          onProgress(
-            Math.round((doneTiles / totalTiles) * 90),
-            `AI 细切蒙版推理 ${doneTiles}/${totalTiles}...`
-          );
-        }
-        await new Promise((resolve) => setTimeout(resolve, 0));
+    if (gridN === 1) {
+      // Full-image pass is already optimal! Paint counted boxes so residual sweep won't duplicate them
+      maskedCtx.fillStyle = bgFillStyle;
+      for (let i = 0; i < fullBoxes.length; i++) {
+        const b = fullBoxes[i];
+        maskedCtx.beginPath();
+        maskedCtx.ellipse(b.cx, b.cy, Math.max(3, b.w * 0.46), Math.max(3, b.h * 0.46), 0, 0, Math.PI * 2);
+        maskedCtx.fill();
+        kept.push(b);
+      }
+    } else {
+      const tw = Math.ceil(roiW / (cols - overlap * (cols - 1)));
+      const th = Math.ceil(roiH / (rows - overlap * (rows - 1)));
+      const xs = Array.from({ length: cols }, (_, i) => Math.round(i * (roiW - tw) / (cols - 1)));
+      const ys = Array.from({ length: rows }, (_, j) => Math.round(j * (roiH - th) / (rows - 1)));
 
-        const x0 = xs[cIdx];
-        const y0 = ys[rIdx];
-        const { tensor, scale, padX, padY } = prepareTileTensor(ort, maskedCanvas, x0, y0, tw, th, workCanvas, workCtx);
-        const outputs = await session.run({ images: tensor });
-        const outTensor = outputs.output0 || outputs[Object.keys(outputs)[0]];
-
-        const tileBoxes = decodeTileOutput(
-          outTensor, confThresh, x0, y0, tw, th, cIdx, rIdx, cols, rows, roiW, roiH, scale, padX, padY
-        );
-        tileBoxes.sort((a, b) => b.conf - a.conf);
-
-        const newInTile = [];
-        for (let i = 0; i < tileBoxes.length; i++) {
-          const box = tileBoxes[i];
-          let dup = false;
-          // Dedup against already-kept boxes from earlier tiles + higher-conf boxes in this tile
-          for (let j = 0; j < kept.length; j++) {
-            const kb = kept[j];
-            const ix1 = Math.max(box.x1, kb.x1), iy1 = Math.max(box.y1, kb.y1);
-            const ix2 = Math.min(box.x2, kb.x2), iy2 = Math.min(box.y2, kb.y2);
-            const inter = Math.max(0, ix2 - ix1) * Math.max(0, iy2 - iy1);
-            const iou = inter / (box.area + kb.area - inter + 1e-6);
-            if (iou > 0.38 || Math.hypot(box.cx - kb.cx, box.cy - kb.cy) < 11) {
-              dup = true; break;
-            }
+      let doneTiles = 0;
+      for (let rIdx = 0; rIdx < rows; rIdx++) {
+        for (let cIdx = 0; cIdx < cols; cIdx++) {
+          doneTiles++;
+          if (onProgress) {
+            onProgress(
+              15 + Math.round((doneTiles / totalTiles) * 75),
+              `AI 细切蒙版推理 ${doneTiles}/${totalTiles}...`
+            );
           }
-          if (!dup) {
-            for (let j = 0; j < newInTile.length; j++) {
-              const kb = newInTile[j];
+          await new Promise((resolve) => setTimeout(resolve, 0));
+
+          const x0 = xs[cIdx];
+          const y0 = ys[rIdx];
+          const { tensor, scale, padX, padY } = prepareTileTensor(ort, maskedCanvas, x0, y0, tw, th, workCanvas, workCtx);
+          const outputs = await session.run({ images: tensor });
+          const outTensor = outputs.output0 || outputs[Object.keys(outputs)[0]];
+
+          const tileBoxes = decodeTileOutput(
+            outTensor, confThresh, x0, y0, tw, th, cIdx, rIdx, cols, rows, roiW, roiH, scale, padX, padY
+          );
+          tileBoxes.sort((a, b) => b.conf - a.conf);
+
+          const newInTile = [];
+          for (let i = 0; i < tileBoxes.length; i++) {
+            const box = tileBoxes[i];
+            let dup = false;
+            for (let j = 0; j < kept.length; j++) {
+              const kb = kept[j];
               const ix1 = Math.max(box.x1, kb.x1), iy1 = Math.max(box.y1, kb.y1);
               const ix2 = Math.min(box.x2, kb.x2), iy2 = Math.min(box.y2, kb.y2);
               const inter = Math.max(0, ix2 - ix1) * Math.max(0, iy2 - iy1);
               const iou = inter / (box.area + kb.area - inter + 1e-6);
-              if (iou > 0.40 || Math.hypot(box.cx - kb.cx, box.cy - kb.cy) < 11) {
+              if (iou > 0.38 || Math.hypot(box.cx - kb.cx, box.cy - kb.cy) < 11) {
                 dup = true; break;
               }
             }
+            if (!dup) {
+              for (let j = 0; j < newInTile.length; j++) {
+                const kb = newInTile[j];
+                const ix1 = Math.max(box.x1, kb.x1), iy1 = Math.max(box.y1, kb.y1);
+                const ix2 = Math.min(box.x2, kb.x2), iy2 = Math.min(box.y2, kb.y2);
+                const inter = Math.max(0, ix2 - ix1) * Math.max(0, iy2 - iy1);
+                const iou = inter / (box.area + kb.area - inter + 1e-6);
+                if (iou > 0.40 || Math.hypot(box.cx - kb.cx, box.cy - kb.cy) < 11) {
+                  dup = true; break;
+                }
+              }
+            }
+            if (!dup) newInTile.push(box);
           }
-          if (!dup) newInTile.push(box);
-        }
 
-        // Paint out newly counted kernels on maskedCanvas so overlapping edge tiles never double-count them!
-        maskedCtx.fillStyle = bgFillStyle;
-        for (let i = 0; i < newInTile.length; i++) {
-          const b = newInTile[i];
-          maskedCtx.beginPath();
-          maskedCtx.ellipse(b.cx, b.cy, Math.max(3, b.w * 0.48), Math.max(3, b.h * 0.48), 0, 0, Math.PI * 2);
-          maskedCtx.fill();
-          kept.push(b);
+          // Paint out core of newly counted kernels (0.42x) so neighbors stay intact while preventing edge duplicates
+          maskedCtx.fillStyle = bgFillStyle;
+          for (let i = 0; i < newInTile.length; i++) {
+            const b = newInTile[i];
+            maskedCtx.beginPath();
+            maskedCtx.ellipse(b.cx, b.cy, Math.max(3, b.w * 0.42), Math.max(3, b.h * 0.42), 0, 0, Math.PI * 2);
+            maskedCtx.fill();
+            kept.push(b);
+          }
         }
+      }
+
+      // Standard SAHI fusion: merge any high-confidence full-image detections missed on tile seams
+      for (let i = 0; i < fullBoxes.length; i++) {
+        const fb = fullBoxes[i];
+        if (fb.conf < Math.max(0.28, confThresh + 0.06)) continue;
+        let dup = false;
+        for (let j = 0; j < kept.length; j++) {
+          const kb = kept[j];
+          const ix1 = Math.max(fb.x1, kb.x1), iy1 = Math.max(fb.y1, kb.y1);
+          const ix2 = Math.min(fb.x2, kb.x2), iy2 = Math.min(fb.y2, kb.y2);
+          const inter = Math.max(0, ix2 - ix1) * Math.max(0, iy2 - iy1);
+          const iou = inter / (fb.area + kb.area - inter + 1e-6);
+          if (iou > 0.30 || Math.hypot(fb.cx - kb.cx, fb.cy - kb.cy) < Math.min(fb.w, fb.h) * 0.65) {
+            dup = true; break;
+          }
+        }
+        if (!dup) kept.push(fb);
       }
     }
 
