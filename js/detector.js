@@ -292,8 +292,11 @@
         const warmBg = (0.68 * bgR + 0.32 * bgG) - bgB;
         const chromaWarm = Math.max(0, warmPx - warmBg);
 
-        // Non-wheat foreign hue gate: reject magenta/pink/purple (b > g + 8) or vivid green (g > r + 10)
-        const isForeignHue = (b > g + 8) || (g > r + 10);
+        // Non-wheat foreign hue gate:
+        // - reject magenta/pink/purple (b > g + 8) or vivid green (g > r + 10)
+        // - reject neon/fluorescent yellow tape/labels (very bright R & G, near-zero B, R ~= G)
+        const isNeonYellow = (r > 205 && g > 195 && b < 100 && (r - g) < 28);
+        const isForeignHue = (b > g + 8) || (g > r + 10) || isNeonYellow;
 
         let val = 0;
         if (mode === 'light') {
@@ -306,15 +309,14 @@
           val = lumDrop * 0.46 + chromaWarm * 0.96;
 
           // Neutral gray / metallic rim suppression:
-          // Real dried wheat has warmPx >= 18..90 and chromaWarm >= 10..80.
-          // Metal pan rims and gray drop shadows have warmPx <= 12 and chromaWarm ~ 0 regardless of darkness.
-          if (chromaWarm < 14) {
+          // Real dried wheat has warmPx >= 18..90 and chromaWarm >= 10..80;
+          // dark roasted kernels have very high lumDrop (> 65) with warmPx >= 8.
+          // Metal pan rims and gray drop shadows have warmPx <= 12 and chromaWarm ~ 0.
+          if (chromaWarm < 14 && !(lumDrop > 65 && warmPx >= 8)) {
             if (warmPx < 14) {
-              // Pure neutral/cool gray (metal rim, dark pan crease, gray shadow)
               const factor = Math.max(0.12, (Math.max(0, chromaWarm) / 14) * 0.35);
               val *= factor;
             } else {
-              // Mild warm shadow penalty
               const ramp = Math.max(0.35, chromaWarm / 14);
               val *= ramp;
             }
@@ -334,8 +336,9 @@
           const dg = g - bgG;
           const db = b - bgB;
           const colorDist = Math.sqrt(0.35 * dr * dr + 0.40 * dg * dg + 0.25 * db * db);
-          val = colorDist * 0.42 + chromaWarm * 0.98;
-          if (chromaWarm < 14 && warmPx < 16) {
+          const lumDrop = Math.max(0, (0.299 * bgR + 0.587 * bgG + 0.114 * bgB) - (0.299 * r + 0.587 * g + 0.114 * b));
+          val = colorDist * 0.44 + chromaWarm * 0.98;
+          if (chromaWarm < 14 && warmPx < 16 && !(lumDrop > 60 && warmPx >= 8)) {
             val *= 0.16;
           }
         }
@@ -584,24 +587,21 @@
   }
 
   /**
-   * Compute Difference-of-Boxes bright-center ridge map inside foreground grains.
-   * Each plump wheat kernel has a bright warm center surrounded by dark inter-grain seams,
-   * so innerBlur - outerBlur peaks sharply at every individual grain center even inside
-   * dense multi-layer piles where binary EDT loses internal detail.
+   * Compute Difference-of-Boxes center-surround ridge map on the wheat score map inside foreground.
+   * Using the wheat score map (instead of raw luminance) ensures BOTH pale golden and dark roasted
+   * brown kernels peak strongly at their centers while inter-grain crevices drop sharply.
    */
-  function computeKernelRidgeMap(data, mask, w, h, medMinorR) {
-    const coreLum = new Float32Array(w * h);
+  function computeKernelRidgeMap(score, mask, w, h, medMinorR) {
+    const scoreF = new Float32Array(w * h);
     for (let i = 0; i < w * h; i++) {
-      const di = i * 4;
-      // Red/Green weighted brightness: plump golden wheat surface is brightest, contact seams darkest
-      coreLum[i] = 0.56 * data[di] + 0.34 * data[di + 1] + 0.10 * data[di + 2];
+      scoreF[i] = mask[i] ? score[i] : 0;
     }
 
-    const rIn = Math.max(1, Math.min(6, Math.round(medMinorR * 0.42)));
-    const rOut = Math.max(rIn + 2, Math.min(18, Math.round(medMinorR * 1.45)));
+    const rIn = Math.max(1, Math.min(5, Math.round(medMinorR * 0.45)));
+    const rOut = Math.max(rIn + 2, Math.min(16, Math.round(medMinorR * 1.55)));
 
-    const inner = fastBoxBlur(coreLum, w, h, rIn);
-    const outer = fastBoxBlur(coreLum, w, h, rOut);
+    const inner = fastBoxBlur(scoreF, w, h, rIn);
+    const outer = fastBoxBlur(scoreF, w, h, rOut);
 
     const ridge = new Float32Array(w * h);
     for (let i = 0; i < w * h; i++) {
@@ -768,8 +768,9 @@
     const mg = sumG / cnt;
     const mb = sumB / cnt;
 
-    // Reject foreign hues: magenta/pink/blue or vivid green
+    // Reject foreign hues: magenta/pink/blue, vivid green, or neon yellow tape/labels
     if (mb > mg + 8 || mg > mr + 10) return false;
+    if (mr > 205 && mg > 195 && mb < 100 && (mr - mg) < 28) return false;
 
     const bg = sampleFieldBg(field, w, h, px, py);
     const warmPx = (0.68 * mr + 0.32 * mg) - mb;
@@ -784,9 +785,15 @@
       return true;
     }
 
-    // Light / metallic / color tray: require genuine warm golden/tan wheat signature
-    if (warmPx < 13 && chromaWarm < 10) return false;
-    if (chromaWarm < 7 && warmPx < 18) return false;
+    // Light / metallic / color tray: require genuine warm golden/tan wheat signature,
+    // or very dark roasted brown kernel (much darker than tray + still slightly warm)
+    const lumPx = 0.299 * mr + 0.587 * mg + 0.114 * mb;
+    const lumBg = 0.299 * bg.r + 0.587 * bg.g + 0.114 * bg.b;
+    const isDarkRoasted = (lumBg - lumPx) > 58 && warmPx >= 8;
+    if (!isDarkRoasted) {
+      if (warmPx < 13 && chromaWarm < 10) return false;
+      if (chromaWarm < 7 && warmPx < 18) return false;
+    }
 
     return true;
   }
@@ -927,21 +934,28 @@
     const smoothRadius = Math.max(1, Math.min(3, Math.round(medMinorR * 0.16)));
     const edt = smoothEDT(rawEdt, mask, w, h, smoothRadius);
 
-    // Precompute bright-center ridge map only if there is at least one dense cluster
-    const hasDenseCluster = validComps.some((c) => c.area > medArea * 2.2);
-    const ridgeMap = hasDenseCluster ? computeKernelRidgeMap(data, mask, w, h, medMinorR) : null;
+    // Precompute score-based ridge map only if there is at least one dense multi-grain cluster
+    const hasDenseCluster = validComps.some((c) => c.area > medArea * 3.2);
+    const ridgeMap = hasDenseCluster ? computeKernelRidgeMap(score, mask, w, h, medMinorR) : null;
 
     // Size filter based on user slider minSizeRatio (5..80 % of median grain area)
     const minAreaPx = Math.max(16, Math.round(medArea * (opts.minSizeRatio / 100)));
 
     // Splitting parameters controlled by splitStrength (0..100, default 55)
+    // Physically, two touching grains are separated by at least ~1 minor diameter (~1.7..2.0 * medMinorR).
     const splitNorm = Math.max(0, Math.min(100, opts.splitStrength)) / 100;
-    const clusterAreaFactor = 1.54 - splitNorm * 0.36;         // 1.54 down to 1.18
-    const minPeakDist = medMinorR * (1.62 - splitNorm * 0.58); // 1.62R down to 1.04R (at 55 => 1.30R)
-    const densePeakDist = medMinorR * (1.48 - splitNorm * 0.48); // slightly tighter inside dense piles
-    const valleyThreshold = 0.76 + splitNorm * 0.21;
-    const minPeakHeight = Math.max(2.0, medMinorR * (0.50 - splitNorm * 0.18));
-    const localMaxWin = Math.max(2, Math.min(5, Math.round(medMinorR * 0.30)));
+    const clusterAreaFactor = 1.56 - splitNorm * 0.36;         // 1.56 down to 1.20 (at 55 => 1.36)
+    const minPeakDist = Math.max(
+      medMinorR * (1.92 - splitNorm * 0.60),                   // at 55 => 1.59R
+      equivR * (1.20 - splitNorm * 0.36)                       // at 55 => 1.00 equivR
+    );
+    const densePeakDist = Math.max(
+      medMinorR * (1.78 - splitNorm * 0.52),                   // at 55 => 1.49R
+      equivR * (1.12 - splitNorm * 0.32)                       // at 55 => 0.94 equivR
+    );
+    const valleyThreshold = 0.74 + splitNorm * 0.21;
+    const minPeakHeight = Math.max(2.0, medMinorR * (0.54 - splitNorm * 0.16));
+    const localMaxWin = Math.max(2, Math.min(5, Math.round(medMinorR * 0.35)));
 
     const rawPoints = [];
     const diag = Math.hypot(w, h);
@@ -982,18 +996,15 @@
         continue;
       }
 
-      // Decide whether this is a dense multi-grain pile (use Hybrid EDT + Bright-Center Ridge)
+      // Decide whether this is a dense multi-grain pile (use Hybrid EDT + Score-Ridge)
       // or a simple 2-3 grain cluster (use pure EDT).
-      const isDensePile = ridgeMap && comp.area > medArea * 2.2;
+      const isDensePile = ridgeMap && comp.area > medArea * 3.2;
 
       let seedField = edt;
       let peakFloor = minPeakHeight;
       let effMinDist = minPeakDist;
 
       if (isDensePile) {
-        // Build local hybrid field inside component bounding box
-        const bw = comp.maxX - comp.minX + 1;
-        const bh = comp.maxY - comp.minY + 1;
         let maxE = 1e-3, maxR = 1e-3;
         for (let y = comp.minY; y <= comp.maxY; y++) {
           const row = y * w;
@@ -1004,9 +1015,8 @@
             if (ridgeMap[idx] > maxR) maxR = ridgeMap[idx];
           }
         }
-        // Normalize EDT by typical single-grain thickness so interior pile plateaus don't crush ridge peaks
-        const edtScale = Math.max(medMinorR * 1.5, Math.min(maxE, medMinorR * 2.4));
-        const ridgeScale = Math.max(8, maxR * 0.85);
+        const edtScale = Math.max(medMinorR * 1.4, Math.min(maxE, medMinorR * 2.2));
+        const ridgeScale = Math.max(10, maxR * 0.85);
 
         const hybrid = new Float32Array(w * h);
         for (let y = comp.minY; y <= comp.maxY; y++) {
@@ -1014,14 +1024,14 @@
           for (let x = comp.minX; x <= comp.maxX; x++) {
             const idx = row + x;
             if (labels[idx] !== comp.label) continue;
-            if (edt[idx] < minPeakHeight * 0.72) continue;
+            if (edt[idx] < minPeakHeight * 0.78) continue;
             const nEdt = Math.min(1.0, edt[idx] / edtScale);
-            const nRidge = Math.min(1.25, ridgeMap[idx] / ridgeScale);
-            hybrid[idx] = 0.42 * nEdt + 0.58 * nRidge;
+            const nRidge = Math.min(1.15, ridgeMap[idx] / ridgeScale);
+            hybrid[idx] = 0.66 * nEdt + 0.34 * nRidge;
           }
         }
         seedField = hybrid;
-        peakFloor = 0.24 - splitNorm * 0.08; // ~0.196 at default split=55
+        peakFloor = 0.32 - splitNorm * 0.08; // ~0.276 at default split=55
         effMinDist = densePeakDist;
       }
 
