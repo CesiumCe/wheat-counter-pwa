@@ -45,6 +45,12 @@
     },
     batchNote: '',
     weightGrams: '',
+    tileGrid: null,
+    tileReview: {
+      active: false,
+      tiles: [],
+      index: 0
+    },
     detectTimer: null,
     deferredInstallPrompt: null
   };
@@ -66,6 +72,13 @@
   const btnUndo = $('btn-undo');
   const btnRedo = $('btn-redo');
   const btnCompare = $('btn-compare');
+  const btnTileReview = $('btn-tile-review');
+  const elTileReviewBar = $('tile-review-bar');
+  const elTileReviewIdx = $('tile-review-index');
+  const elTileReviewCnt = $('tile-review-count');
+  const btnTilePrev = $('btn-tile-prev');
+  const btnTileNext = $('btn-tile-next');
+  const btnTileExit = $('btn-tile-exit');
   const btnToggleSheet = $('btn-toggle-sheet');
   const btnClearRoi = $('btn-clear-roi');
 
@@ -161,6 +174,93 @@
     }
 
     updateTGWDisplay();
+    updateTileReviewBar();
+  }
+
+  /* ==================== Tile-by-Tile Review Mode ==================== */
+
+  function buildReviewTiles() {
+    const grid = state.tileGrid;
+    let xCuts, yCuts;
+    if (grid && grid.xCuts && grid.xCuts.length >= 3 && grid.yCuts && grid.yCuts.length >= 3) {
+      xCuts = grid.xCuts;
+      yCuts = grid.yCuts;
+    } else {
+      const r = state.params.roi || { x: 0, y: 0, w: 1, h: 1 };
+      xCuts = [r.x, r.x + r.w / 2, r.x + r.w];
+      yCuts = [r.y, r.y + r.h / 2, r.y + r.h];
+    }
+    const tiles = [];
+    for (let row = 0; row < yCuts.length - 1; row++) {
+      for (let col = 0; col < xCuts.length - 1; col++) {
+        tiles.push({
+          x: xCuts[col],
+          y: yCuts[row],
+          w: xCuts[col + 1] - xCuts[col],
+          h: yCuts[row + 1] - yCuts[row],
+          isLastCol: col === xCuts.length - 2,
+          isLastRow: row === yCuts.length - 2
+        });
+      }
+    }
+    return { tiles, grid: { xCuts, yCuts } };
+  }
+
+  function countPointsInTile(tile) {
+    let cnt = 0;
+    for (let i = 0; i < state.points.length; i++) {
+      const p = state.points[i];
+      const inX = p.x >= tile.x && (tile.isLastCol ? p.x <= tile.x + tile.w : p.x < tile.x + tile.w);
+      const inY = p.y >= tile.y && (tile.isLastRow ? p.y <= tile.y + tile.h : p.y < tile.y + tile.h);
+      if (inX && inY) cnt++;
+    }
+    return cnt;
+  }
+
+  function updateTileReviewBar() {
+    if (!state.tileReview.active || state.tileReview.tiles.length === 0) return;
+    const idx = state.tileReview.index;
+    const total = state.tileReview.tiles.length;
+    const tile = state.tileReview.tiles[idx];
+    elTileReviewIdx.textContent = `第 ${idx + 1}/${total} 块`;
+    elTileReviewCnt.textContent = `本块 ${countPointsInTile(tile)} 粒`;
+    btnTilePrev.disabled = idx <= 0;
+    btnTileNext.disabled = idx >= total - 1;
+  }
+
+  function focusCurrentReviewTile() {
+    const tile = state.tileReview.tiles[state.tileReview.index];
+    if (!tile) return;
+    stage.setTileFocus(tile, state.tileReview.grid);
+    updateTileReviewBar();
+  }
+
+  function startTileReview() {
+    if (!state.image) return;
+    const built = buildReviewTiles();
+    state.tileReview.active = true;
+    state.tileReview.tiles = built.tiles;
+    state.tileReview.grid = built.grid;
+    state.tileReview.index = 0;
+    elTileReviewBar.hidden = false;
+    elStageHint.style.opacity = '0';
+    btnTileReview.classList.add('active');
+    focusCurrentReviewTile();
+    showToast(`已进入逐块复核（共 ${built.tiles.length} 块），边缘麦粒严格只归属一块`);
+  }
+
+  function stopTileReview(resetView) {
+    if (!state.tileReview.active) return;
+    state.tileReview.active = false;
+    elTileReviewBar.hidden = true;
+    elStageHint.style.opacity = '';
+    btnTileReview.classList.remove('active');
+    if (resetView !== false) {
+      stage.setTileFocus(null, null);
+    } else {
+      stage.tileFocus = null;
+      stage.requestRender();
+    }
   }
 
   function updateTGWDisplay() {
@@ -350,11 +450,14 @@
           state.manualAddedCount = 0;
           state.manualRemovedCount = 0;
           state.medianRadiusNorm = result.meta.medianGrainRadiusNorm || 0.016;
+          state.tileGrid = result.meta.tileGrid || null;
+          if (state.tileReview.active) stopTileReview(false);
 
           stage.setPoints(state.points, state.medianRadiusNorm);
           updateCountHud(true);
 
-          elDetectMeta.textContent = `${result.meta.elapsedMs}ms · 阈值 ${result.meta.usedThreshold}`;
+          const tileTag = result.meta.tiledMode ? `分块精算(${result.meta.tilesProcessed}块) · ` : '';
+          elDetectMeta.textContent = `${tileTag}${result.meta.elapsedMs}ms · 阈值 ${result.meta.usedThreshold}`;
           $('lbl-bg-detected').textContent = state.params.bgMode === 'auto'
             ? (BG_LABELS[result.meta.detectedBgMode] || '自动判断')
             : (state.params.bgMode === 'light' ? '手动：白纸浅底' : '手动：深色背景');
@@ -792,6 +895,27 @@
       }
     }
   });
+
+  btnTileReview.addEventListener('click', () => {
+    if (state.tileReview.active) stopTileReview(true);
+    else startTileReview();
+  });
+
+  btnTilePrev.addEventListener('click', () => {
+    if (state.tileReview.index > 0) {
+      state.tileReview.index--;
+      focusCurrentReviewTile();
+    }
+  });
+
+  btnTileNext.addEventListener('click', () => {
+    if (state.tileReview.index < state.tileReview.tiles.length - 1) {
+      state.tileReview.index++;
+      focusCurrentReviewTile();
+    }
+  });
+
+  btnTileExit.addEventListener('click', () => stopTileReview(true));
 
   window.addEventListener('keydown', (e) => {
     if (document.activeElement && document.activeElement.tagName === 'INPUT') return;

@@ -590,6 +590,96 @@ button:disabled {
   transition: opacity 0.25s ease;
 }
 
+.stage-left-actions {
+  position: absolute;
+  left: calc(12px + var(--safe-left));
+  bottom: 14px;
+  z-index: 12;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.stage-left-actions .compare-btn {
+  position: static;
+}
+
+.tile-review-btn.active {
+  background: rgba(229, 169, 59, 0.22);
+  border-color: var(--gold);
+  color: var(--gold);
+}
+
+.tile-review-bar {
+  position: absolute;
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 15;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px;
+  border-radius: var(--radius-pill);
+  background: rgba(16, 19, 16, 0.92);
+  border: 1px solid var(--gold);
+  backdrop-filter: blur(12px);
+  box-shadow: var(--shadow-card);
+  white-space: nowrap;
+}
+
+.tile-review-bar[hidden] {
+  display: none;
+}
+
+.tile-review-info {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 4px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.tile-review-info .tile-idx {
+  color: var(--gold);
+}
+
+.tile-review-info .tile-sep {
+  color: var(--text-muted);
+}
+
+.tile-nav-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  font-size: 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.tile-nav-btn:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.tile-exit-btn {
+  padding: 4px 10px;
+  border-radius: var(--radius-pill);
+  border: none;
+  background: var(--gold);
+  color: #15120a;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
 .stage-zoom-controls {
   position: absolute;
   right: calc(12px + var(--safe-right));

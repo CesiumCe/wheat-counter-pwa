@@ -53,6 +53,9 @@
       this.roi = null;
       this.roiHandle = null;
 
+      // Optional Tile-by-Tile Review focus { rect: {x,y,w,h}, grid: {xCuts,yCuts} }
+      this.tileFocus = null;
+
       // Subtle tap ripple feedback
       this.ripples = [];
       this.eraserCursor = null;
@@ -99,6 +102,35 @@
     clearRoi() {
       this.roi = null;
       if (this.cb.onRoiChange) this.cb.onRoiChange(null, true);
+      this.requestRender();
+    }
+
+    setTileFocus(rect, grid) {
+      this.tileFocus = rect ? { rect, grid } : null;
+      if (rect) {
+        this.focusNormRect(rect);
+      } else {
+        this.fitToView();
+      }
+      this.requestRender();
+    }
+
+    focusNormRect(rect) {
+      if (!this.image || !rect) return;
+      this.resize();
+      const pad = 28;
+      const availW = Math.max(60, this.viewW - pad * 2);
+      const availH = Math.max(60, this.viewH - pad * 2 - 42);
+      const rectW = Math.max(10, rect.w * this.imgW);
+      const rectH = Math.max(10, rect.h * this.imgH);
+      const targetScale = Math.min(availW / rectW, availH / rectH) * 0.90;
+      this.scale = Math.max(this.minScale, Math.min(this.maxScale, targetScale));
+      const cx = (rect.x + rect.w / 2) * this.imgW;
+      const cy = (rect.y + rect.h / 2) * this.imgH;
+      this.offsetX = this.viewW / 2 - cx * this.scale;
+      this.offsetY = this.viewH / 2 - cy * this.scale;
+      this._clampPan();
+      this._notifyZoom();
       this.requestRender();
     }
 
@@ -574,9 +606,14 @@
       );
       ctx.restore();
 
-      // Draw ROI overlay if active
-      if (this.roi) {
+      // Draw ROI overlay if active (hidden during tile-focus to avoid double dimming)
+      if (this.roi && !this.tileFocus) {
         this._drawRoiOverlay(ctx);
+      }
+
+      // Draw Tile-by-Tile Review focus overlay if active
+      if (this.tileFocus) {
+        this._drawTileFocusOverlay(ctx);
       }
 
       // Draw grain markers (unless user is holding "Compare Original")
@@ -674,6 +711,54 @@
           ctx.fillText(String(i + 1), pos.sx, pos.sy + 0.5);
         }
       }
+      ctx.restore();
+    }
+
+    _drawTileFocusOverlay(ctx) {
+      const { rect, grid } = this.tileFocus;
+      const tl = this.imgNormToScreen(rect.x, rect.y);
+      const br = this.imgNormToScreen(rect.x + rect.w, rect.y + rect.h);
+      const imgTL = this.imgNormToScreen(0, 0);
+      const imgBR = this.imgNormToScreen(1, 1);
+      const rw = br.sx - tl.sx;
+      const rh = br.sy - tl.sy;
+
+      ctx.save();
+      // Dim everything outside the active tile so the eye locks onto this block
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.62)';
+      ctx.beginPath();
+      ctx.rect(imgTL.sx, imgTL.sy, imgBR.sx - imgTL.sx, imgBR.sy - imgTL.sy);
+      ctx.rect(tl.sx, tl.sy, rw, rh);
+      ctx.fill('evenodd');
+
+      // Subtle dashed lines showing the rest of the content-aware grid
+      if (grid && grid.xCuts && grid.yCuts) {
+        const gx0 = this.imgNormToScreen(grid.xCuts[0], grid.yCuts[0]);
+        const gx1 = this.imgNormToScreen(grid.xCuts[grid.xCuts.length - 1], grid.yCuts[grid.yCuts.length - 1]);
+        ctx.strokeStyle = 'rgba(229, 169, 59, 0.28)';
+        ctx.lineWidth = 1.2;
+        ctx.setLineDash([4, 4]);
+        for (let i = 0; i < grid.xCuts.length; i++) {
+          const p = this.imgNormToScreen(grid.xCuts[i], 0);
+          ctx.beginPath();
+          ctx.moveTo(p.sx, gx0.sy);
+          ctx.lineTo(p.sx, gx1.sy);
+          ctx.stroke();
+        }
+        for (let j = 0; j < grid.yCuts.length; j++) {
+          const p = this.imgNormToScreen(0, grid.yCuts[j]);
+          ctx.beginPath();
+          ctx.moveTo(gx0.sx, p.sy);
+          ctx.lineTo(gx1.sx, p.sy);
+          ctx.stroke();
+        }
+        ctx.setLineDash([]);
+      }
+
+      // Crisp golden border around current active tile
+      ctx.strokeStyle = '#f0b849';
+      ctx.lineWidth = 2.4;
+      ctx.strokeRect(tl.sx, tl.sy, rw, rh);
       ctx.restore();
     }
 

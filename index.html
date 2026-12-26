@@ -143,13 +143,35 @@
           智能修正：点麦粒 +1 · 点标记 -1 · 双指缩放
         </div>
 
-        <button id="btn-compare" class="compare-btn" title="按住隐藏标记对比原图">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
-            <circle cx="12" cy="12" r="3" />
-          </svg>
-          <span>按住看原图</span>
-        </button>
+        <div id="tile-review-bar" class="tile-review-bar" hidden>
+          <button id="btn-tile-prev" class="tile-nav-btn" aria-label="上一块">◀</button>
+          <div class="tile-review-info">
+            <span id="tile-review-index" class="tile-idx">第 1/4 块</span>
+            <span class="tile-sep">·</span>
+            <span id="tile-review-count" class="tile-cnt">本块 0 粒</span>
+          </div>
+          <button id="btn-tile-next" class="tile-nav-btn" aria-label="下一块">▶</button>
+          <button id="btn-tile-exit" class="tile-exit-btn">完成</button>
+        </div>
+
+        <div class="stage-left-actions">
+          <button id="btn-compare" class="compare-btn" title="按住隐藏标记对比原图">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
+              <circle cx="12" cy="12" r="3" />
+            </svg>
+            <span>原图</span>
+          </button>
+          <button id="btn-tile-review" class="compare-btn tile-review-btn" title="逐块放大巡检复核，不遗漏不重复">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="3" y="3" width="7" height="7" />
+              <rect x="14" y="3" width="7" height="7" />
+              <rect x="3" y="14" width="7" height="7" />
+              <rect x="14" y="14" width="7" height="7" />
+            </svg>
+            <span>逐块复核</span>
+          </button>
+        </div>
 
         <div class="stage-zoom-controls">
           <div class="zoom-pill">
