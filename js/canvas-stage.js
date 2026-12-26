@@ -202,8 +202,9 @@
      */
     getMarkerScreenRadius() {
       const diag = Math.hypot(this.imgW, this.imgH) * this.scale;
-      const base = Math.max(6, Math.min(20, diag * this.medianRadiusNorm * 0.56));
-      return Math.max(5.5, Math.min(26, base * this.markerScale));
+      const densityFactor = this.points.length > 160 ? 0.46 : 0.56;
+      const base = Math.max(5.2, Math.min(20, diag * this.medianRadiusNorm * densityFactor));
+      return Math.max(4.8, Math.min(26, base * this.markerScale));
     }
 
     /**
@@ -648,12 +649,14 @@
 
         const isManual = p.source === 'manual';
 
-        // Crisp dark outline for high contrast on both white paper & dark cloth
+        // Crisp dark outline + slightly translucent fill so underlying dense grains stay visible
         ctx.beginPath();
         ctx.arc(pos.sx, pos.sy, r, 0, Math.PI * 2);
+        ctx.globalAlpha = isManual ? 0.92 : 0.82;
         ctx.fillStyle = isManual ? theme.manualFill : theme.fill;
         ctx.fill();
-        ctx.lineWidth = isManual ? 2.2 : 1.6;
+        ctx.globalAlpha = 1.0;
+        ctx.lineWidth = isManual ? 2.0 : 1.4;
         ctx.strokeStyle = isManual ? '#ffffff' : theme.ring;
         ctx.stroke();
 

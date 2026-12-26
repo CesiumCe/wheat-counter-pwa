@@ -1,4 +1,4 @@
-const CACHE_NAME = 'wheat-counter-v1.0.1';
+const CACHE_NAME = 'wheat-counter-v1.1.0';
 const APP_SHELL = [
   './',
   './index.html',
@@ -41,20 +41,17 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
 
-  // Stale-while-revalidate for app assets so offline works instantly and updates pull silently
+  // Network-first with cache fallback so deployed updates apply immediately when online,
+  // while keeping full offline PWA capability when disconnected.
   event.respondWith(
-    caches.match(req).then((cached) => {
-      const networkFetch = fetch(req)
-        .then((res) => {
-          if (res && res.status === 200 && res.type === 'basic') {
-            const clone = res.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(req, clone));
-          }
-          return res;
-        })
-        .catch(() => cached);
-
-      return cached || networkFetch;
-    })
+    fetch(req)
+      .then((res) => {
+        if (res && res.status === 200 && res.type === 'basic') {
+          const clone = res.clone();
+          caches.open(CACHE_NAME).then((cache) => cache.put(req, clone));
+        }
+        return res;
+      })
+      .catch(() => caches.match(req))
   );
 });
