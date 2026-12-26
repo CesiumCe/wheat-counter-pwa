@@ -32,6 +32,7 @@
     undoStack: [],
     redoStack: [],
     params: {
+      engine: (function () { try { return localStorage.getItem('wheat_engine') || 'cv'; } catch (e) { return 'cv'; } })(),
       bgMode: 'auto',
       sensitivity: 0,
       splitStrength: 55,
@@ -65,6 +66,10 @@
   const elStageHint = $('stage-hint');
   const elZoomReadout = $('zoom-readout');
   const elDetectingPill = $('detecting-pill');
+  const elDetectingPillText = $('detecting-pill-text');
+  const btnEngineToggle = $('btn-engine-toggle');
+  const lblEnginePill = $('lbl-engine-pill');
+  const lblEngineDesc = $('lbl-engine-desc');
   const elTuningSheet = $('tuning-sheet');
   const elDetectMeta = $('detect-meta-text');
   const elToast = $('toast');
@@ -435,16 +440,29 @@
 
   function runDetection(recordUndo) {
     if (!state.imageDataCache) return;
+    const isAI = state.params.engine === 'ai' && !!window.WheatAIDetector;
+    elDetectingPillText.textContent = isAI ? '正在启动 AI 深度模型...' : '正在识别烘干麦粒...';
     elDetectingPill.classList.add('visible');
 
-    // Yield one frame so spinner paints cleanly before synchronous CV pass
+    // Yield one frame so spinner paints cleanly before inference
     requestAnimationFrame(() => {
-      setTimeout(() => {
+      setTimeout(async () => {
         try {
           if (recordUndo && state.points.length > 0) {
             pushUndoSnapshot();
           }
-          const result = window.WheatDetector.detectWheatGrains(state.imageDataCache, state.params);
+          let result;
+          if (isAI) {
+            result = await window.WheatAIDetector.detectWheatGrainsAI(
+              state.image,
+              state.params,
+              (pct, msg) => {
+                if (msg) elDetectingPillText.textContent = msg;
+              }
+            );
+          } else {
+            result = window.WheatDetector.detectWheatGrains(state.imageDataCache, state.params);
+          }
           state.points = result.points;
           state.autoInitialCount = result.points.length;
           state.manualAddedCount = 0;
@@ -456,21 +474,40 @@
           stage.setPoints(state.points, state.medianRadiusNorm);
           updateCountHud(true);
 
-          const tileTag = result.meta.tiledMode ? `分块精算(${result.meta.tilesProcessed}块) · ` : '';
-          elDetectMeta.textContent = `${tileTag}${result.meta.elapsedMs}ms · 阈值 ${result.meta.usedThreshold}`;
-          $('lbl-bg-detected').textContent = state.params.bgMode === 'auto'
-            ? (BG_LABELS[result.meta.detectedBgMode] || '自动判断')
-            : (state.params.bgMode === 'light' ? '手动：白纸浅底' : '手动：深色背景');
-
-          showToast(`自动识别完成：共 ${state.points.length} 粒，可直接点按修正`);
+          if (isAI) {
+            elDetectMeta.textContent = `YOLO26s(${result.meta.tilesProcessed}块) · ${(result.meta.elapsedMs / 1000).toFixed(1)}s · 置信度 ${result.meta.usedThreshold}%`;
+            $('lbl-bg-detected').textContent = 'AI 模型自动抗反光/过滤杂质';
+            showToast(`AI 深度识别完成：共 ${state.points.length} 粒，可直接点按修正`);
+          } else {
+            const tileTag = result.meta.tiledMode ? `分块精算(${result.meta.tilesProcessed}块) · ` : '';
+            elDetectMeta.textContent = `${tileTag}${result.meta.elapsedMs}ms · 阈值 ${result.meta.usedThreshold}`;
+            $('lbl-bg-detected').textContent = state.params.bgMode === 'auto'
+              ? (BG_LABELS[result.meta.detectedBgMode] || '自动判断')
+              : (state.params.bgMode === 'light' ? '手动：白纸浅底' : '手动：深色背景');
+            showToast(`自动识别完成：共 ${state.points.length} 粒，可直接点按修正`);
+          }
         } catch (err) {
           console.error('Detection error:', err);
-          showToast('识别出错，请尝试调整参数或换一张照片');
+          if (isAI) {
+            showToast('AI 模型加载失败（请检查网络后重试），已切换回极速算法', 3200);
+            setEngineMode('cv', true);
+          } else {
+            showToast('识别出错，请尝试调整参数或换一张照片');
+          }
         } finally {
           elDetectingPill.classList.remove('visible');
         }
       }, 16);
     });
+  }
+
+  function setEngineMode(engine, triggerDetect) {
+    state.params.engine = engine === 'ai' ? 'ai' : 'cv';
+    try { localStorage.setItem('wheat_engine', state.params.engine); } catch (e) {}
+    syncParamsToUI();
+    if (triggerDetect && state.image) {
+      runDetection(true);
+    }
   }
 
   function scheduleRedetect() {
@@ -493,6 +530,14 @@
     document.querySelectorAll('#bg-mode-group .seg-btn').forEach((btn) => {
       btn.classList.toggle('active', btn.dataset.bg === state.params.bgMode);
     });
+
+    const isAI = state.params.engine === 'ai';
+    document.querySelectorAll('#engine-mode-group .seg-btn').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.engine === state.params.engine);
+    });
+    if (lblEnginePill) lblEnginePill.textContent = isAI ? '🧠 AI 深度' : '⚡ 极速';
+    if (btnEngineToggle) btnEngineToggle.classList.toggle('active', isAI);
+    if (lblEngineDesc) lblEngineDesc.textContent = isAI ? 'YOLO26s 离线精算' : '本地极速分块';
 
     inputBatchNote.value = state.batchNote;
     inputWeightGrams.value = state.weightGrams;
@@ -916,6 +961,19 @@
   });
 
   btnTileExit.addEventListener('click', () => stopTileReview(true));
+
+  if (btnEngineToggle) {
+    btnEngineToggle.addEventListener('click', () => {
+      const next = state.params.engine === 'ai' ? 'cv' : 'ai';
+      setEngineMode(next, true);
+    });
+  }
+
+  document.querySelectorAll('#engine-mode-group .seg-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      setEngineMode(btn.dataset.engine, true);
+    });
+  });
 
   window.addEventListener('keydown', (e) => {
     if (document.activeElement && document.activeElement.tagName === 'INPUT') return;

@@ -17,6 +17,11 @@
   - 实时 **千粒重（TGW）** 换算（输入称重克数自动计算 `重量 ÷ 粒数 × 1000`）。
   - 离线 **IndexedDB 历史批次存档**（可随时重开历史照片继续人工修正），支持一键导出 UTF-8 CSV 表格。
   - 一键导出 **带编号标记与计数印章的高清结果图**。
+  - **双引擎离线识别 + 逐块复核**：支持「⚡ 极速分块算法」（零下载、毫秒级）与「🧠 AI 深度模型」（浏览器端 `onnxruntime-web` WASM 离线运行量化 `YOLO26s` 麦粒检测模型 + SAHI 切块推理，自动过滤麦壳与石子杂质）。
+
+## AI 模型致谢
+
+- 内置轻量量化检测模型 `models/wheat-yolo26s-q8.onnx`（10.3 MB）转换自开源权重 [`berkimren/hrw-wheat-grading-yolo26s-seg-640-v1`](https://huggingface.co/berkimren/hrw-wheat-grading-yolo26s-seg-640-v1)（AGPL-3.0；训练集基于 CC BY 4.0 数据集 DOI `10.5281/zenodo.22905434`）。
 
 ## 推送到 GitHub 并启用全平台 PWA
 

@@ -1,10 +1,11 @@
-const CACHE_NAME = 'wheat-counter-v1.2.0';
+const CACHE_NAME = 'wheat-counter-v1.3.0';
 const APP_SHELL = [
   './',
   './index.html',
   './manifest.webmanifest',
   './css/style.css',
   './js/detector.js',
+  './js/ai-detector.js',
   './js/storage.js',
   './js/canvas-stage.js',
   './js/camera.js',
