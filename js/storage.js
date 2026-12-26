@@ -29,15 +29,11 @@
       const tx = db.transaction(STORE_RECORDS, 'readwrite');
       const store = tx.objectStore(STORE_RECORDS);
       const now = Date.now();
-      const payload = Object.assign(
-        {
-          id: record.id || ('rec_' + now + '_' + Math.random().toString(36).slice(2, 7)),
-          createdAt: record.createdAt || now,
-          updatedAt: now
-        },
-        record,
-        { updatedAt: now }
-      );
+      const payload = Object.assign({}, record, {
+        id: record.id || ('rec_' + now + '_' + Math.random().toString(36).slice(2, 7)),
+        createdAt: record.createdAt || now,
+        updatedAt: now
+      });
       const req = store.put(payload);
       req.onsuccess = () => resolve(payload);
       req.onerror = () => reject(req.error);
