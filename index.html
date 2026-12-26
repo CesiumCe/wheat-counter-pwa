@@ -1,0 +1,442 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <title>麦粒点数 — 烘干小麦拍照计数 PWA</title>
+  <meta name="description" content="离线可用的烘干小麦拍照自动计数 PWA 应用，支持粘连麦粒智能拆分、点按/擦除人工修正、框选计数区域、千粒重计算与结果图导出。" />
+  <meta name="theme-color" content="#121412" />
+
+  <!-- iOS & Cross-Platform PWA Meta -->
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="麦粒点数" />
+  <meta name="mobile-web-app-capable" content="yes" />
+
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png" />
+  <link rel="apple-touch-icon" sizes="180x180" href="./icons/apple-touch-icon.png" />
+  <link rel="stylesheet" href="./css/style.css" />
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <!-- ==================== Top HUD Bar ==================== -->
+    <header class="top-bar">
+      <div class="top-left">
+        <div class="brand-mark">
+          <img class="brand-icon" src="./icons/icon-192.png" alt="麦粒点数图标" />
+          <div>
+            <div class="brand-title">麦粒点数</div>
+            <span class="brand-sub">烘干小麦离线计数</span>
+          </div>
+        </div>
+
+        <button id="btn-back-home" class="icon-btn btn-back-home" title="返回首页 / 换图" aria-label="返回首页">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M15 18l-6-6 6-6" />
+          </svg>
+          <span class="btn-label-desktop">换图</span>
+        </button>
+      </div>
+
+      <!-- Live Count HUD (shown in workspace mode) -->
+      <div class="counter-hud" aria-live="polite">
+        <div class="counter-main">
+          <span id="hud-total-count" class="counter-number">0</span>
+          <span class="counter-unit">粒</span>
+        </div>
+        <div id="hud-breakdown" class="counter-breakdown">
+          <span>自动 <b id="hud-auto-count">0</b></span>
+          <span id="hud-manual-add" class="stat-manual-add" hidden>+0</span>
+          <span id="hud-manual-del" class="stat-manual-del" hidden>-0</span>
+        </div>
+      </div>
+
+      <div class="top-right">
+        <button id="btn-undo" class="icon-btn workspace-only" title="撤销 (Ctrl+Z)" aria-label="撤销" disabled>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M3 7v6h6" />
+            <path d="M21 17a9 9 0 0 0-9-9 9 9 0 0 0-6 2.3L3 13" />
+          </svg>
+        </button>
+        <button id="btn-redo" class="icon-btn workspace-only" title="重做 (Ctrl+Y)" aria-label="重做" disabled>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 7v6h-6" />
+            <path d="M3 17a9 9 0 0 1 9-9 9 9 0 0 1 6 2.3l3 2.7" />
+          </svg>
+        </button>
+        <button id="btn-open-history" class="icon-btn" title="历史批次记录" aria-label="历史记录">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="9" />
+            <path d="M12 7v5l3 2" />
+          </svg>
+          <span class="btn-label-desktop">记录</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- ==================== Home / Start Screen ==================== -->
+    <main id="home-screen" class="home-screen">
+      <div class="home-card">
+        <section class="hero-block">
+          <img class="hero-emblem" src="./icons/icon-192.png" alt="麦粒点数应用徽标" />
+          <h1 class="hero-heading">烘干小麦 · 拍照精准点数</h1>
+          <p class="hero-desc">
+            纯本地离线识别，自动拆分粘连麦粒；支持随时点按增减、滑动擦除与千粒重换算。
+          </p>
+        </section>
+
+        <div id="pwa-install-banner" class="pwa-install-banner">
+          <span>可安装到手机桌面，断网也能离线使用</span>
+          <button id="btn-install-pwa" class="btn-install-now">立即安装</button>
+        </div>
+
+        <section class="primary-actions" aria-label="导入照片方式">
+          <button id="btn-start-camera" class="action-tile primary">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z" />
+              <circle cx="12" cy="13" r="4" />
+            </svg>
+            <span class="action-tile-title">拍照计数</span>
+            <span class="action-tile-sub">调用后置镜头俯拍</span>
+          </button>
+
+          <button id="btn-start-album" class="action-tile">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="3" y="3" width="18" height="18" rx="2" ry="2" />
+              <circle cx="8.5" cy="8.5" r="1.5" />
+              <polyline points="21 15 16 10 5 21" />
+            </svg>
+            <span class="action-tile-title">相册选图</span>
+            <span class="action-tile-sub">支持拖拽或 Ctrl+V</span>
+          </button>
+        </section>
+
+        <button id="btn-load-sample" class="sample-bar">
+          <div class="sample-left">
+            <img class="sample-thumb" src="./assets/sample-wheat.jpg" alt="烘干小麦示例照片" />
+            <div>
+              <div class="sample-title">试用烘干小麦示例图</div>
+              <div class="sample-sub">一键体验自动计数与人工点按修正</div>
+            </div>
+          </div>
+          <span class="sample-cta">立即体验 →</span>
+        </button>
+
+        <aside class="tips-strip">
+          <h2 class="tips-title">拍得更准的小建议</h2>
+          <ul class="tips-list">
+            <li><strong>单层铺开</strong>：尽量摇匀成单层，减少上下重叠。</li>
+            <li><strong>纯色衬底</strong>：放在白纸、浅色盘或深色纯布上对比度最高。</li>
+            <li><strong>垂直俯拍</strong>：镜头与桌面平行，避免手影或强光反光斑。</li>
+          </ul>
+        </aside>
+      </div>
+    </main>
+
+    <!-- ==================== Interactive Counting Workspace ==================== -->
+    <section id="workspace" class="workspace" aria-label="麦粒点数工作区">
+      <div id="stage-container" class="stage-container">
+        <canvas id="main-canvas"></canvas>
+
+        <div id="stage-hint" class="stage-top-hint">
+          智能修正：点麦粒 +1 · 点标记 -1 · 双指缩放
+        </div>
+
+        <button id="btn-compare" class="compare-btn" title="按住隐藏标记对比原图">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
+            <circle cx="12" cy="12" r="3" />
+          </svg>
+          <span>按住看原图</span>
+        </button>
+
+        <div class="stage-zoom-controls">
+          <div class="zoom-pill">
+            <button id="btn-zoom-in" class="zoom-btn" title="放大" aria-label="放大">+</button>
+            <div id="zoom-readout" class="zoom-readout">1.0x</div>
+            <button id="btn-zoom-out" class="zoom-btn" title="缩小" aria-label="缩小">−</button>
+            <button id="btn-zoom-fit" class="zoom-btn" title="适应屏幕" aria-label="适应屏幕">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7" />
+              </svg>
+            </button>
+          </div>
+        </div>
+
+        <div id="detecting-pill" class="detecting-pill">
+          <div class="spinner"></div>
+          <span>正在识别烘干麦粒...</span>
+        </div>
+
+        <!-- Slide-up Parameter, Style & TGW Sheet -->
+        <div id="tuning-sheet" class="tuning-sheet" aria-label="识别参数与千粒重设置">
+          <div class="sheet-inner">
+            <div class="sheet-header">
+              <div class="sheet-title">
+                <span>参数与工具面板</span>
+                <span id="detect-meta-text" class="sheet-meta"></span>
+              </div>
+              <button id="btn-close-sheet" class="icon-btn" aria-label="收起面板">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M6 9l6 6 6-6" />
+                </svg>
+              </button>
+            </div>
+
+            <div class="sheet-tabs" role="tablist">
+              <button class="sheet-tab active" data-tab="detect" role="tab">识别调参</button>
+              <button class="sheet-tab" data-tab="style" role="tab">标记样式</button>
+              <button class="sheet-tab" data-tab="tgw" role="tab">千粒重 / 备注</button>
+            </div>
+
+            <!-- Tab 1: Detection Tuning -->
+            <div id="pane-detect" class="sheet-pane active">
+              <div class="control-row">
+                <div class="control-label-line">
+                  <span>背景衬底模式</span>
+                  <span id="lbl-bg-detected" class="control-value">自动判断</span>
+                </div>
+                <div class="segmented" id="bg-mode-group">
+                  <button class="seg-btn active" data-bg="auto">自动</button>
+                  <button class="seg-btn" data-bg="light">白纸浅底</button>
+                  <button class="seg-btn" data-bg="dark">深色背景</button>
+                </div>
+              </div>
+
+              <div class="control-row">
+                <div class="control-label-line">
+                  <span>识别灵敏度（高=检出更淡麦粒）</span>
+                  <span id="val-sensitivity" class="control-value">0</span>
+                </div>
+                <input id="slider-sensitivity" type="range" min="-45" max="45" step="1" value="0" />
+              </div>
+
+              <div class="control-row">
+                <div class="control-label-line">
+                  <span>粘连麦粒拆分强度</span>
+                  <span id="val-split" class="control-value">55</span>
+                </div>
+                <input id="slider-split" type="range" min="0" max="100" step="1" value="55" />
+              </div>
+
+              <div class="control-row">
+                <div class="control-label-line">
+                  <span>碎壳杂质过滤（最小颗粒比例）</span>
+                  <span id="val-minsize" class="control-value">28%</span>
+                </div>
+                <input id="slider-minsize" type="range" min="5" max="75" step="1" value="28" />
+              </div>
+
+              <div class="sheet-footer-row">
+                <button id="btn-reset-params" class="btn-dock">恢复默认</button>
+                <button id="btn-redetect" class="btn-dock accent">重新自动识别</button>
+              </div>
+            </div>
+
+            <!-- Tab 2: Marker Visual Customization -->
+            <div id="pane-style" class="sheet-pane">
+              <div class="toggle-line">
+                <span>显示颗粒编号 (1, 2, 3...)</span>
+                <button id="toggle-numbers" class="switch on" role="switch" aria-checked="true" aria-label="显示颗粒编号"></button>
+              </div>
+
+              <div class="control-row">
+                <div class="control-label-line">
+                  <span>标记圆点大小</span>
+                  <span id="val-markersize" class="control-value">1.0x</span>
+                </div>
+                <input id="slider-markersize" type="range" min="0.6" max="1.7" step="0.05" value="1.0" />
+              </div>
+
+              <div class="control-row">
+                <div class="control-label-line">
+                  <span>标记配色（自动识别色 / 人工修正自动反色）</span>
+                </div>
+                <div class="swatch-row" id="theme-swatches">
+                  <button class="swatch-btn active" data-theme="emerald" style="background:#10e5b2" title="亮青绿"></button>
+                  <button class="swatch-btn" data-theme="coral" style="background:#ff6448" title="珊瑚橙"></button>
+                  <button class="swatch-btn" data-theme="magenta" style="background:#ff48b0" title="高亮粉"></button>
+                  <button class="swatch-btn" data-theme="amber" style="background:#ffd13b" title="高亮黄"></button>
+                </div>
+              </div>
+
+              <div class="sheet-footer-row">
+                <button id="btn-clear-roi" class="btn-dock" disabled>清除计数框选区</button>
+                <button id="btn-clear-all-points" class="btn-dock" style="color:var(--coral)">清空所有标记</button>
+              </div>
+            </div>
+
+            <!-- Tab 3: Batch Note & Thousand-Grain Weight (千粒重) -->
+            <div id="pane-tgw" class="sheet-pane">
+              <div class="tgw-grid">
+                <div class="control-row">
+                  <label class="control-label-line" for="input-batch-note">批次名称 / 备注</label>
+                  <input id="input-batch-note" class="field-input" type="text" placeholder="例如：1号烘干仓 样本A" maxlength="40" />
+                </div>
+                <div class="control-row">
+                  <label class="control-label-line" for="input-weight-grams">称重样品质量 (g)</label>
+                  <input id="input-weight-grams" class="field-input" type="number" min="0" step="0.01" inputmode="decimal" placeholder="例如：4.35" />
+                </div>
+              </div>
+
+              <div class="tgw-result-card">
+                <div>
+                  <div class="tgw-result-label">估算千粒重 (TGW = 重量 ÷ 粒数 × 1000)</div>
+                  <div id="tgw-sub-note" class="sheet-meta">输入称重质量后自动换算</div>
+                </div>
+                <div id="tgw-value" class="tgw-result-val">-- g</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Bottom Floating Tool Dock -->
+      <footer class="bottom-dock">
+        <div class="dock-row">
+          <div class="tool-group" role="toolbar" aria-label="人工修正工具">
+            <button class="tool-btn active" data-tool="smart" title="智能修正 (快捷键 1)：点麦粒加1，点标记减1">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="12" cy="12" r="9" />
+                <path d="M12 8v8M8 12h8" />
+              </svg>
+              <span>智能 ±</span>
+            </button>
+            <button class="tool-btn" data-tool="add" title="仅添加模式 (快捷键 2)">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 5v14M5 12h14" />
+              </svg>
+              <span>仅添加</span>
+            </button>
+            <button class="tool-btn" data-tool="erase" title="滑动橡皮擦 (快捷键 3)：点按或涂抹删除误检">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M20 20H7L3 16c-.6-.6-.6-1.5 0-2.1l10-10c.6-.6 1.5-.6 2.1 0l6 6c.6.6.6 1.5 0 2.1L13 20" />
+                <path d="M6 11l7 7" />
+              </svg>
+              <span>橡皮擦</span>
+            </button>
+            <button class="tool-btn" data-tool="pan" title="平移缩放模式 (快捷键 4 / 按住空格)">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M18 11V6a2 2 0 0 0-4 0v5" />
+                <path d="M14 10V4a2 2 0 0 0-4 0v6" />
+                <path d="M10 10.5V6a2 2 0 0 0-4 0v8" />
+                <path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-5.99-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82L7 15" />
+              </svg>
+              <span>平移</span>
+            </button>
+            <button class="tool-btn" data-tool="roi" title="框选计数区域 (快捷键 5)：排除托盘边缘干扰">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M6 2v14a2 2 0 0 0 2 2h14" />
+                <path d="M18 22V8a2 2 0 0 0-2-2H2" />
+              </svg>
+              <span>框选区</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="dock-row">
+          <div class="dock-actions">
+            <button id="btn-toggle-sheet" class="btn-dock">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <line x1="4" y1="21" x2="4" y2="14" />
+                <line x1="4" y1="10" x2="4" y2="3" />
+                <line x1="12" y1="21" x2="12" y2="12" />
+                <line x1="12" y1="8" x2="12" y2="3" />
+                <line x1="20" y1="21" x2="20" y2="16" />
+                <line x1="20" y1="12" x2="20" y2="3" />
+                <line x1="1" y1="14" x2="7" y2="14" />
+                <line x1="9" y1="8" x2="15" y2="8" />
+                <line x1="17" y1="16" x2="23" y2="16" />
+              </svg>
+              <span>调参/千粒重</span>
+            </button>
+
+            <button id="btn-save-record" class="btn-dock">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z" />
+                <polyline points="17 21 17 13 7 13 7 21" />
+                <polyline points="7 3 7 8 15 8" />
+              </svg>
+              <span>保存批次</span>
+            </button>
+
+            <button id="btn-export-img" class="btn-dock accent">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                <polyline points="7 10 12 15 17 10" />
+                <line x1="12" y1="15" x2="12" y2="3" />
+              </svg>
+              <span>导出结果图</span>
+            </button>
+          </div>
+        </div>
+      </footer>
+    </section>
+
+    <!-- ==================== Camera Viewfinder Modal ==================== -->
+    <div id="camera-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-label="拍照取景器">
+      <div class="camera-topbar">
+        <button id="btn-cam-close" class="icon-btn">取消</button>
+        <div class="top-right">
+          <button id="btn-cam-grid" class="icon-btn active" title="九宫格参考线">网格</button>
+          <button id="btn-cam-torch" class="icon-btn" title="补光灯" style="display:none">补光</button>
+        </div>
+      </div>
+
+      <div class="camera-stage">
+        <video id="camera-video" playsinline autoplay muted></video>
+        <div id="camera-grid" class="camera-grid visible"></div>
+        <div class="camera-guide-tip">请将镜头垂直俯拍，保持麦粒平铺清晰</div>
+      </div>
+
+      <div class="camera-controls">
+        <button id="btn-cam-fallback" class="icon-btn">系统相机</button>
+        <button id="btn-cam-shutter" class="shutter-btn" aria-label="拍摄照片">
+          <span class="shutter-inner"></span>
+        </button>
+        <div style="width:74px"></div>
+      </div>
+    </div>
+
+    <!-- ==================== History Records Drawer ==================== -->
+    <div id="history-drawer" class="drawer-backdrop" role="dialog" aria-modal="true" aria-label="历史计数记录">
+      <div class="drawer-panel">
+        <div class="drawer-header">
+          <h2 class="drawer-title">本地批次记录</h2>
+          <button id="btn-close-history" class="icon-btn" aria-label="关闭历史记录">✕</button>
+        </div>
+        <div id="history-summary" class="drawer-summary">
+          <span>共 0 条记录</span>
+          <span>累计 <strong>0</strong> 粒</span>
+        </div>
+        <div id="history-list" class="drawer-list">
+          <div class="history-empty">暂无保存记录<br />完成点数后点击「保存批次」即可离线存档</div>
+        </div>
+        <div class="drawer-footer">
+          <button id="btn-export-csv" class="btn-dock accent">导出 CSV 表格</button>
+          <button id="btn-clear-history" class="btn-dock" style="color:var(--coral);flex:0.6">清空</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Drag & Drop Overlay -->
+    <div id="drop-overlay" class="drop-overlay">
+      <div class="drop-box">松开鼠标导入烘干小麦照片</div>
+    </div>
+
+    <!-- Toast -->
+    <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+    <!-- Hidden File Inputs -->
+    <input id="input-camera-fallback" class="sr-only-input" type="file" accept="image/*" capture="environment" />
+    <input id="input-album-file" class="sr-only-input" type="file" accept="image/*" />
+  </div>
+
+  <script src="./js/detector.js"></script>
+  <script src="./js/storage.js"></script>
+  <script src="./js/canvas-stage.js"></script>
+  <script src="./js/camera.js"></script>
+  <script src="./js/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,33 @@
+{
+  "name": "麦粒点数 — 烘干小麦拍照计数",
+  "short_name": "麦粒点数",
+  "description": "离线可用的烘干小麦拍照自动点数与人工修正 PWA 应用，支持粘连麦粒拆分与千粒重估算。",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#121412",
+  "theme_color": "#121412",
+  "lang": "zh-CN",
+  "categories": ["utilities", "productivity", "photo"],
+  "icons": [
+    {
+      "src": "./icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./icons/icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}
